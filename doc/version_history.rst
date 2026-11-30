@@ -17,6 +17,18 @@ Version History
 
 .. towncrier release notes start
 
+v18.0.0 (2026-11-30)
+====================
+
+New Features
+------------
+
+- Adds the blitz subpackage to ts.wep.  The blitz approach is to take raw exposures to Zernikes in a single task (with many subtasks).  Both corner mode and full-array mode are implemented.
+  Speeds up the existing DonutSourceSelectorTask from ~1s to ~20ms.
+  Adds the DonutDetectDiameterTask riffing off an idea from Craig Lage, but optimized for speed.
+  Adds blitz plotting code. (`RSO-971 <https://rubinobs.atlassian.net//browse/RSO-971>`_)
+
+
 v17.15.1 (2026-10-19)
 =====================
 
