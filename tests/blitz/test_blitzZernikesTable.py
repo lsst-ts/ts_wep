@@ -37,7 +37,7 @@ from lsst.ts.wep.blitz.catalogBuilder import _build_donut_catalog, _CatalogOptio
 from lsst.ts.wep.blitz.dataStructures import Donut, WfDonutResult, WfGroupResult
 from lsst.ts.wep.blitz.donutBlitzCorner import DonutBlitzCornerConfig, DonutBlitzCornerConnections
 from lsst.ts.wep.blitz.utils import _ZK_JMAX
-from lsst.ts.wep.blitz.zernikesTable import build_zernikes_tables
+from lsst.ts.wep.blitz.zernikesTable import build_empty_zernikes_table, build_zernikes_tables
 from lsst.ts.wep.task.combineZernikesSigmaClipTask import CombineZernikesSigmaClipTask
 
 from test_blitzCatalogBuilder import _result
@@ -640,8 +640,8 @@ class TestTaskWiring(unittest.TestCase):
         connections = DonutBlitzCornerConnections(config=config)
         self.assertIn("zernikes", connections.outputs)
         zernikes = connections.zernikes
-        self.assertEqual(zernikes.name, "zernikes")
-        self.assertEqual(zernikes.storageClass, "AstropyQTable")
+        self.assertEqual(zernikes.name, "donutBlitzZernikes")
+        self.assertEqual(zernikes.storageClass, "ArrowAstropy")
         self.assertEqual(set(zernikes.dimensions), {"visit", "detector", "instrument"})
         # Load-bearing: a visit-dimensioned quantum gets a predicted ref per
         # corner detector and fills only the extra-focal ones.
@@ -700,6 +700,41 @@ class TestEmptyInputs(unittest.TestCase):
         self.assertEqual(sorted(table), [191])
         self.assertEqual(table[191].meta["extra"], {})
         self.assertEqual(table[191].meta["intra"]["det_name"], "R00_SW1")
+
+
+class TestEmptyTable(unittest.TestCase):
+    """The empty table written for a corner that produced no fit."""
+
+    def setUp(self) -> None:
+        self.table = build_empty_zernikes_table(_NOLL, cam_name="LSSTCam")
+
+    def testOnlyAverageRowMarkedUnused(self) -> None:
+        """One all-NaN average row, flagged unused -- the skip signal."""
+        self.assertEqual(list(self.table["label"]), ["average"])
+        avg = self.table[self.table["label"] == "average"][0]
+        self.assertFalse(bool(avg["used"]))
+        for j in _NOLL:
+            self.assertTrue(np.isnan(avg[f"Z{j}_deviation"].to_value(u.nm)))
+
+    def testSchemaMatchesPopulatedTable(self) -> None:
+        """Same columns as a real table, so a reader sees no difference."""
+        groups, unmatched = _paired_groups()
+        populated = _build(_catalog(groups, unmatched))[191]
+        self.assertEqual(self.table.colnames, populated.colnames)
+
+    def testColumnMetadataPresentPerSideAbsent(self) -> None:
+        """Column bookkeeping is written; per-side metadata is empty."""
+        self.assertEqual(self.table.meta["cam_name"], "LSSTCam")
+        self.assertEqual(self.table.meta["noll_indices"], list(_NOLL))
+        self.assertEqual(self.table.meta["deviation_columns"], [f"Z{j}_deviation" for j in _NOLL])
+        self.assertEqual(self.table.meta["extra"], {})
+        self.assertEqual(self.table.meta["intra"], {})
+
+    def testEstimatorInfoIsEmpty(self) -> None:
+        info = self.table.meta["estimatorInfo"]
+        self.assertEqual(info["fwhm"], [])
+        self.assertEqual(info["fit_success"], [])
+        self.assertEqual(info["blur_clipped"], [])
 
 
 if __name__ == "__main__":

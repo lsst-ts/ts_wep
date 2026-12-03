@@ -78,6 +78,7 @@ from .utils import (
     _ANSI_GREEN,
     _COW_STORE,
     _CUTOUT_STAGE_KEYS,
+    _EXTRA_FOCAL_DET_IDS,
     _INTRA_FOCAL_DET_IDS,
     _ZK_JMAX,
     CORNER_DET_NAMES,
@@ -96,7 +97,7 @@ from .wavefrontFitting import (
     _build_wf_groups,
     _wf_fitting_worker,
 )
-from .zernikesTable import build_zernikes_tables
+from .zernikesTable import build_empty_zernikes_table, build_zernikes_tables
 
 
 def _exposure_group(refs: Iterable[DatasetRef]) -> str:
@@ -283,8 +284,8 @@ class DonutBlitzCornerConnections(
             "keyed on the extra-focal (SW0) detector. Carries only the deviation "
             "Zernikes; see lsst.ts.wep.blitz.zernikesTable."
         ),
-        name="zernikes",
-        storageClass="AstropyQTable",
+        name="donutBlitzZernikes",
+        storageClass="ArrowAstropy",
         dimensions=("visit", "detector", "instrument"),
         multiple=True,
     )
@@ -753,6 +754,22 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
                     )
                     continue
                 butlerQC.put(table, ref)
+
+            # Every extra-focal (SW0) corner the quantum covers has a predicted
+            # ref; a corner that produced no fit is absent from
+            # `outputs.zernikes`. Write an empty table for each such corner so
+            # a waiting consumer (MTAOS) sees it was processed rather than
+            # blocking on a dataset that never arrives. Intra-focal refs are
+            # never keys and are left unwritten, as before.
+            for det_id, ref in refs.items():
+                if det_id in outputs.zernikes or det_id not in _EXTRA_FOCAL_DET_IDS:
+                    continue
+                empty = build_empty_zernikes_table(
+                    self.wavefrontFit.config.nollIndices,
+                    cam_name=str(quantumDataId["instrument"]),
+                )
+                butlerQC.put(empty, ref)
+                self.log.info("zernikes[%d]: no fit groups; wrote empty table", det_id)
 
     @timeMethod
     def run(

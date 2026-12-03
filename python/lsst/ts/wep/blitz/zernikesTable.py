@@ -44,7 +44,7 @@ families of column are absent:
 
 from __future__ import annotations
 
-__all__ = ["build_zernikes_tables"]
+__all__ = ["build_zernikes_tables", "build_empty_zernikes_table"]
 
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
@@ -419,6 +419,7 @@ def build_zernikes_tables(
 
         sw0, sw1 = CORNER_PAIRS[corner]
         det_names_by_side: dict[str, str | None] = {"extra": None, "intra": None}
+        radius_by_side: dict[str, float | None] = {"extra": None, "intra": None}
         det_id = None
         table = _init_table(noll_indices)
         fwhm: list[float] = []
@@ -434,6 +435,10 @@ def build_zernikes_tables(
                 side_rows = rows[sides == side]
                 if len(side_rows) > 0:
                     det_names_by_side[side] = sw1 if side == "intra" else sw0
+                    if radius_by_side[side] is None:
+                        # Measured per exposure, so one radius per detector:
+                        # the first donut on the side answers for all of them.
+                        radius_by_side[side] = float(side_rows["donut_radius"][0].to_value(u.pix))
 
             row: dict = {"label": f"{prefix}{i + 1}", "used": False}
             for side in _SIDES:
@@ -455,6 +460,11 @@ def build_zernikes_tables(
             continue
 
         table.meta = _table_metadata(noll_indices, det_names_by_side, visit_id, cam_name, band, visit_info)
+        for side in _SIDES:
+            # A side with no donuts keeps the empty `meta[side]` from
+            # `_table_metadata`; there is no measured radius to report for it.
+            if radius_by_side[side] is not None:
+                table.meta[side]["donut_radius"] = radius_by_side[side]
         table.meta["estimatorInfo"] = {"fwhm": fwhm, "fit_success": fit_success}
 
         tables[det_id] = _finalize_table(
@@ -474,6 +484,56 @@ def build_zernikes_tables(
             )
 
     return tables
+
+
+def build_empty_zernikes_table(
+    noll_indices: Sequence[int],
+    cam_name: str = "",
+) -> QTable:
+    """An empty ``zernikes`` table for a corner that produced no fit.
+
+    A corner the pipeline covered but that yielded no fittable donuts still
+    needs a dataset written, so a waiting consumer (MTAOS) sees the corner
+    *was* processed rather than blocking on a dataset that never arrives.  The
+    table carries only its leading ``average`` row, marked ``used = False`` and
+    all-NaN, which is the signal every reader already uses to skip a corner
+    with no valid Zernikes.
+
+    The per-side metadata (``det_name``, band, boresight, ``donut_radius``) is
+    deliberately absent: with no donuts there is nothing honest to put there,
+    and a consumer that honors the ``used`` flag never reads it.  The column
+    bookkeeping (``noll_indices``, the ``*_columns`` lists, ``cam_name``) is
+    still written so the table is schema-identical to a populated one.
+
+    Parameters
+    ----------
+    noll_indices : sequence of `int`
+        The Noll indices that would have been fitted, so the deviation
+        columns match those of the populated tables for the same visit.
+    cam_name : `str`, optional
+        Camera name for ``meta["cam_name"]``.
+
+    Returns
+    -------
+    `astropy.table.QTable`
+        A table of the output schema whose only row is the all-NaN
+        ``average`` row, marked unused.
+    """
+    noll_indices = [int(j) for j in noll_indices]
+    table = _init_table(noll_indices)
+    table["used"][table["label"] == "average"] = False
+    # Both sides pass as `None`, so `_table_metadata` leaves each `meta[side]`
+    # an empty dict and never reads the visit/band/visit_info arguments.
+    table.meta = _table_metadata(
+        noll_indices,
+        {"extra": None, "intra": None},
+        visit_id=0,
+        cam_name=cam_name,
+        band="",
+        visit_info=None,
+    )
+    table.meta["estimatorInfo"] = {"fwhm": [], "fit_success": [], "blur_clipped": []}
+    return table
 
 
 def _finalize_table(
