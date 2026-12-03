@@ -19,16 +19,25 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-"""The per-corner ``zernikes`` output table, for compatibility with the
-non-blitz corner pipeline.
+"""The per-corner ``donutBlitzZernikes`` output table.
 
 `CalcZernikesTask` emits one ``zernikes`` table per corner, dimensioned
 ``(visit, detector, instrument)`` and keyed on the extra-focal detector.  This
-rebuilds that shape from blitz's per-donut catalog so the same consumers read
-blitz output unchanged.
+rebuilds that shape from blitz's per-donut catalog.
 
-It is a deliberate *subset* of that schema rather than a clone.  Two
-families of column are absent:
+Unlike that table this one is a plain `astropy.table.Table` written under the
+``ArrowAstropy`` storage class, so a consumer can read its metadata cheaply
+from the parquet footer (``parameters={"strip_astropy_meta_yaml": False,
+"columns": ["label"]}``) without materializing the Zernike columns.  Parquet
+cannot hold the structured ``(x, y)`` dtype or `Quantity` columns the canonical
+schema uses, so the field/centroid positions are flattened into scalar
+``_x``/``_y`` columns and units ride on each column's ``.unit`` rather than on
+`Quantity` values.  Consumers therefore read ``(table[col] * table[col].unit)``
+instead of ``table[col].to(...)``; this schema no longer mirrors the non-blitz
+``zernikes`` table byte-for-byte.
+
+It is also a deliberate *subset* of that schema.  Two families of column are
+absent:
 
 - The entropy / frac_bad_pix / max_power_grad quality metrics, which blitz
   does not compute.
@@ -51,9 +60,9 @@ from typing import TYPE_CHECKING
 
 import astropy.units as u
 import numpy as np
-from astropy.table import QTable
+from astropy.table import QTable, Table
 
-from lsst.ts.wep.task.calcZernikesTask import blurClipZkTable, pos2f_dtype
+from lsst.ts.wep.task.calcZernikesTask import blurClipZkTable
 from lsst.ts.wep.task.combineZernikesBase import CombineZernikesBaseTask
 from lsst.utils.logging import LsstLogAdapter
 
@@ -78,14 +87,14 @@ _LABEL_PREFIX = CORNER_WF_MODE_LABEL_PREFIX
 # The two sides of focus, as the column-name prefixes the schema uses.
 _SIDES = ("intra", "extra")
 
-# The structured (x, y) columns are fed bare arrays rather than
-# Quantities: a QTable cannot unit-check a structured dtype, so passing
-# one warns ("Units from inserted quantities will be ignored") even
-# though the value lands correctly. The unit comes from the column
-# definition in `_init_table`, so the values must already be in degrees
-# (field) and pixels (centroid). Scalar Quantity columns are different --
-# those *are* converted on insert, so the Zernikes below are handed
-# `* u.nm` and would be converted if given µm.
+# The output is a plain `astropy.table.Table`, not a `QTable`: the
+# `ArrowAstropy` storage class this is written under persists through parquet,
+# whose column-by-column conversion rejects both structured (x, y) dtypes and
+# the `Quantity` columns a `QTable` carries. So the field/centroid positions
+# are flattened into scalar `_x`/`_y` columns and every value is a bare float,
+# with the unit carried on the column's `.unit` (set in `_init_table`): degrees
+# for `_field_*`, pixels for `_centroid_*`, nanometres for the Zernikes. Values
+# must already be in those units -- nothing is unit-converted on insert.
 
 
 def _empty_side_values() -> dict:
@@ -99,13 +108,15 @@ def _empty_side_values() -> dict:
     Returns
     -------
     `dict`
-        Column values for one side of focus, with all-NaN ``field`` and
-        ``centroid`` structured entries, NaN ``mag`` and ``sn``, and an
-        empty ``donut_id`` string.
+        Column values for one side of focus, with all-NaN ``field_x`` /
+        ``field_y`` / ``centroid_x`` / ``centroid_y``, NaN ``mag`` and ``sn``,
+        and an empty ``donut_id`` string.
     """
     return {
-        "field": np.array((np.nan, np.nan), dtype=pos2f_dtype),
-        "centroid": np.array((np.nan, np.nan), dtype=pos2f_dtype),
+        "field_x": np.nan,
+        "field_y": np.nan,
+        "centroid_x": np.nan,
+        "centroid_y": np.nan,
         "mag": np.nan,
         "sn": np.nan,
         "donut_id": "",
@@ -128,10 +139,10 @@ def _side_values(rows: QTable) -> dict:
     Returns
     -------
     `dict`
-        Column values for the side: ``field`` and ``centroid`` structured
-        (x, y) entries, ``mag``, ``sn``, and ``donut_id``.  When ``rows``
-        does not contain exactly one donut, the result of
-        `_empty_side_values` is returned instead.
+        Column values for the side: ``field_x`` / ``field_y`` and
+        ``centroid_x`` / ``centroid_y`` scalar (x, y) entries, ``mag``, ``sn``,
+        and ``donut_id``.  When ``rows`` does not contain exactly one donut,
+        the result of `_empty_side_values` is returned instead.
     """
     if len(rows) != 1:
         return _empty_side_values()
@@ -144,18 +155,17 @@ def _side_values(rows: QTable) -> dict:
     thx_ccs = row["thx_ccs"].to_value(u.deg)
     thy_ccs = row["thy_ccs"].to_value(u.deg)
     return {
-        "field": np.array((thy_ccs, thx_ccs), dtype=pos2f_dtype),
-        "centroid": np.array(
-            (row["x_det"].to_value(u.pix), row["y_det"].to_value(u.pix)),
-            dtype=pos2f_dtype,
-        ),
+        "field_x": thy_ccs,
+        "field_y": thx_ccs,
+        "centroid_x": float(row["x_det"].to_value(u.pix)),
+        "centroid_y": float(row["y_det"].to_value(u.pix)),
         "mag": float(row["photo_mag"].to_value(u.mag)),
         "sn": float(row["snr"]),
         "donut_id": str(row["donut_id"]),
     }
 
 
-def _init_table(noll_indices: Sequence[int]) -> QTable:
+def _init_table(noll_indices: Sequence[int]) -> Table:
     """An empty table of the output schema, with its leading average row.
 
     Follows `CalcZernikesTask.initZkTable`, minus the columns this output does
@@ -172,18 +182,20 @@ def _init_table(noll_indices: Sequence[int]) -> QTable:
 
     Returns
     -------
-    `astropy.table.QTable`
+    `astropy.table.Table`
         An empty table of the output schema whose only row is the leading
         all-NaN ``average`` row.
     """
     dtype: list[tuple] = [("label", "<U12"), ("used", np.bool_)]
-    # Add the position based structured (x, y) columns first
-    # These need their units added specially once the table
-    # is created, because QTable does not unit-check structured dtypes
+    # The field/centroid positions are flattened into scalar `_x`/`_y` columns
+    # (see the module docstring) so the table serializes through parquet; their
+    # units are set on the columns once the table is built.
     for side in _SIDES:
-        dtype.append((f"{side}_field", pos2f_dtype))
-        dtype.append((f"{side}_centroid", pos2f_dtype))
-    # Then the scalar columns
+        dtype.append((f"{side}_field_x", "<f4"))
+        dtype.append((f"{side}_field_y", "<f4"))
+        dtype.append((f"{side}_centroid_x", "<f4"))
+        dtype.append((f"{side}_centroid_y", "<f4"))
+    # Then the remaining scalar columns
     for side in _SIDES:
         dtype.append((f"{side}_mag", "<f4"))
         dtype.append((f"{side}_sn", "<f4"))
@@ -191,10 +203,12 @@ def _init_table(noll_indices: Sequence[int]) -> QTable:
     for j in noll_indices:
         dtype.append((f"Z{j}_deviation", "<f4"))
 
-    table = QTable(dtype=dtype)
+    table = Table(dtype=dtype)
     for side in _SIDES:
-        table[f"{side}_field"].unit = u.deg
-        table[f"{side}_centroid"].unit = u.pixel
+        table[f"{side}_field_x"].unit = u.deg
+        table[f"{side}_field_y"].unit = u.deg
+        table[f"{side}_centroid_x"].unit = u.pixel
+        table[f"{side}_centroid_y"].unit = u.pixel
     for j in noll_indices:
         table[f"Z{j}_deviation"].unit = u.nm
 
@@ -203,7 +217,7 @@ def _init_table(noll_indices: Sequence[int]) -> QTable:
         {
             "label": "average",
             "used": True,
-            **{f"Z{j}_deviation": np.nan * u.nm for j in noll_indices},
+            **{f"Z{j}_deviation": np.nan for j in noll_indices},
             **{f"{side}_{key}": value for side in _SIDES for key, value in empty[side].items()},
         }
     )
@@ -369,7 +383,7 @@ def build_zernikes_tables(
     do_blur_clip: bool = True,
     blur_clip_min_rows: int = 3,
     log: LsstLogAdapter | None = None,
-) -> dict[int, QTable]:
+) -> dict[int, Table]:
     """Build one ``zernikes`` table per corner from the per-donut catalog.
 
     Parameters
@@ -402,7 +416,7 @@ def build_zernikes_tables(
 
     Returns
     -------
-    dict [`int`, `astropy.table.QTable`]
+    dict [`int`, `astropy.table.Table`]
         One table per corner that contributed at least one fit, keyed by
         the corner's extra-focal (SW0) detector id.  Corners absent from
         the catalog are omitted entirely rather than written empty.
@@ -412,7 +426,7 @@ def build_zernikes_tables(
     deviation_columns = [f"Z{j}_deviation" for j in noll_indices]
     band = str(catalog["band"][0]) if len(catalog) > 0 else ""
 
-    tables: dict[int, QTable] = {}
+    tables: dict[int, Table] = {}
     for corner, groups in _groups_by_corner(catalog).items():
         if not groups:
             continue
@@ -450,7 +464,7 @@ def build_zernikes_tables(
             zk_deviation = np.asarray(rows["zk_deviation_ccs"][0].to_value(u.micron), dtype=float)
             for j, col in zip(noll_indices, deviation_columns):
                 value = zk_deviation[j] if j < len(zk_deviation) else np.nan
-                row[col] = value * 1e3 * u.nm
+                row[col] = value * 1e3
             table.add_row(row)
 
             fwhm.append(float(rows["group_fwhm"][0].to_value(u.arcsec)))
@@ -489,7 +503,7 @@ def build_zernikes_tables(
 def build_empty_zernikes_table(
     noll_indices: Sequence[int],
     cam_name: str = "",
-) -> QTable:
+) -> Table:
     """An empty ``zernikes`` table for a corner that produced no fit.
 
     A corner the pipeline covered but that yielded no fittable donuts still
@@ -515,7 +529,7 @@ def build_empty_zernikes_table(
 
     Returns
     -------
-    `astropy.table.QTable`
+    `astropy.table.Table`
         A table of the output schema whose only row is the all-NaN
         ``average`` row, marked unused.
     """
@@ -537,19 +551,19 @@ def build_empty_zernikes_table(
 
 
 def _finalize_table(
-    table: QTable,
+    table: Table,
     deviation_columns: Sequence[str],
     combine_zernikes: CombineZernikesBaseTask,
     do_blur_clip: bool,
     blur_clip_min_rows: int,
-) -> QTable:
+) -> Table:
     """NaN out failed fits, fill the average row, then blur clip.
 
     Mirrors the tail of `CalcZernikesTask.run`.
 
     Parameters
     ----------
-    table : `astropy.table.QTable`
+    table : `astropy.table.Table`
         The per-corner table, with its leading average row and one data
         row per fit group.
     deviation_columns : sequence of `str`
@@ -563,7 +577,7 @@ def _finalize_table(
 
     Returns
     -------
-    `astropy.table.QTable`
+    `astropy.table.Table`
         The finalized table, with failed fits NaN'd out, the average row
         filled (or left NaN and marked unused when no fit succeeded), and
         blur clipping applied when enabled.
