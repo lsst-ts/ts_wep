@@ -81,7 +81,9 @@ from .utils import (
     _EXTRA_FOCAL_DET_IDS,
     _INTRA_FOCAL_DET_IDS,
     _ZK_JMAX,
+    CORNER_BY_SW0_DET_ID,
     CORNER_DET_NAMES,
+    CORNER_PAIRS,
     CORNER_WF_MODE_ALLOWED,
     CornerDetectorInputs,
     CowStore,
@@ -761,15 +763,31 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             # a waiting consumer (MTAOS) sees it was processed rather than
             # blocking on a dataset that never arrives. Intra-focal refs are
             # never keys and are left unwritten, as before.
-            for det_id, ref in refs.items():
-                if det_id in outputs.zernikes or det_id not in _EXTRA_FOCAL_DET_IDS:
-                    continue
-                empty = build_empty_zernikes_table(
-                    self.wavefrontFit.config.nollIndices,
-                    cam_name=str(quantumDataId["instrument"]),
-                )
-                butlerQC.put(empty, ref)
-                self.log.info("zernikes[%d]: no fit groups; wrote empty table", det_id)
+            empty_refs = [
+                (det_id, ref)
+                for det_id, ref in refs.items()
+                if det_id not in outputs.zernikes and det_id in _EXTRA_FOCAL_DET_IDS
+            ]
+            if empty_refs:
+                # Visit-level values, shared by every corner raw of the visit,
+                # so the first raw answers for the empty corners too -- the
+                # same three reads `run` makes from its own raws.
+                a_raw = fetched["raws"][0]
+                visit_info = a_raw.getInfo().getVisitInfo()
+                visit_id = visit_info.id
+                band = a_raw.filter.bandLabel
+                for det_id, ref in empty_refs:
+                    sw0, sw1 = CORNER_PAIRS[CORNER_BY_SW0_DET_ID[det_id]]
+                    empty = build_empty_zernikes_table(
+                        self.wavefrontFit.config.nollIndices,
+                        {"extra": sw0, "intra": sw1},
+                        visit_id=visit_id,
+                        cam_name=str(quantumDataId["instrument"]),
+                        band=band,
+                        visit_info=visit_info,
+                    )
+                    butlerQC.put(empty, ref)
+                    self.log.info("zernikes[%d]: no fit groups; wrote empty table", det_id)
 
     @timeMethod
     def run(

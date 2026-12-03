@@ -502,7 +502,11 @@ def build_zernikes_tables(
 
 def build_empty_zernikes_table(
     noll_indices: Sequence[int],
+    det_names_by_side: dict[str, str | None],
+    visit_id: int,
     cam_name: str = "",
+    band: str = "",
+    visit_info: VisitInfo | None = None,
 ) -> Table:
     """An empty ``zernikes`` table for a corner that produced no fit.
 
@@ -513,19 +517,27 @@ def build_empty_zernikes_table(
     all-NaN, which is the signal every reader already uses to skip a corner
     with no valid Zernikes.
 
-    The per-side metadata (``det_name``, band, boresight, ``donut_radius``) is
-    deliberately absent: with no donuts there is nothing honest to put there,
-    and a consumer that honors the ``used`` flag never reads it.  The column
-    bookkeeping (``noll_indices``, the ``*_columns`` lists, ``cam_name``) is
-    still written so the table is schema-identical to a populated one.
+    The metadata is built exactly as for a populated table -- the per-side
+    ``det_name``, ``visit``, ``band``, and boresight/mjd are all known for the
+    corner regardless of whether any donut was fit.  Only ``donut_radius`` is
+    absent: with no donuts there is no measured radius to report.
 
     Parameters
     ----------
     noll_indices : sequence of `int`
         The Noll indices that would have been fitted, so the deviation
         columns match those of the populated tables for the same visit.
+    det_names_by_side : `dict` [`str`, `str` or `None`]
+        Detector name for each side of focus (``"intra"``/``"extra"``); both
+        are known for a covered corner, but either may be `None`.
+    visit_id : `int`
+        The visit this table is for.
     cam_name : `str`, optional
         Camera name for ``meta["cam_name"]``.
+    band : `str`, optional
+        Photometric band for each side's metadata entry.
+    visit_info : `lsst.afw.image.VisitInfo`, optional
+        Read for the boresight angles and mjd in ``meta``.
 
     Returns
     -------
@@ -536,15 +548,13 @@ def build_empty_zernikes_table(
     noll_indices = [int(j) for j in noll_indices]
     table = _init_table(noll_indices)
     table["used"][table["label"] == "average"] = False
-    # Both sides pass as `None`, so `_table_metadata` leaves each `meta[side]`
-    # an empty dict and never reads the visit/band/visit_info arguments.
     table.meta = _table_metadata(
         noll_indices,
-        {"extra": None, "intra": None},
-        visit_id=0,
+        det_names_by_side,
+        visit_id=visit_id,
         cam_name=cam_name,
-        band="",
-        visit_info=None,
+        band=band,
+        visit_info=visit_info,
     )
     table.meta["estimatorInfo"] = {"fwhm": [], "fit_success": [], "blur_clipped": []}
     return table

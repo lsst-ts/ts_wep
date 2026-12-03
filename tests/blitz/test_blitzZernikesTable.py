@@ -729,7 +729,13 @@ class TestEmptyTable(unittest.TestCase):
     """The empty table written for a corner that produced no fit."""
 
     def setUp(self) -> None:
-        self.table = build_empty_zernikes_table(_NOLL, cam_name="LSSTCam")
+        self.table = build_empty_zernikes_table(
+            _NOLL,
+            {"extra": "R00_SW0", "intra": "R00_SW1"},
+            visit_id=_VISIT,
+            cam_name="LSSTCam",
+            band="r",
+        )
 
     def testOnlyAverageRowMarkedUnused(self) -> None:
         """One all-NaN average row, flagged unused -- the skip signal."""
@@ -745,13 +751,22 @@ class TestEmptyTable(unittest.TestCase):
         populated = _build(_catalog(groups, unmatched))[191]
         self.assertEqual(self.table.colnames, populated.colnames)
 
-    def testColumnMetadataPresentPerSideAbsent(self) -> None:
-        """Column bookkeeping is written; per-side metadata is empty."""
+    def testPerSideMetadataPopulatedWithoutRadius(self) -> None:
+        """Per-side metadata is filled in from the covered corner and visit.
+
+        The ``det_name``, ``visit`` and ``band`` are known for the corner even
+        with no donuts; only ``donut_radius`` is absent, since there is no
+        donut to measure one from.
+        """
         self.assertEqual(self.table.meta["cam_name"], "LSSTCam")
         self.assertEqual(self.table.meta["noll_indices"], list(_NOLL))
         self.assertEqual(self.table.meta["deviation_columns"], [f"Z{j}_deviation" for j in _NOLL])
-        self.assertEqual(self.table.meta["extra"], {})
-        self.assertEqual(self.table.meta["intra"], {})
+        self.assertEqual(self.table.meta["extra"]["det_name"], "R00_SW0")
+        self.assertEqual(self.table.meta["intra"]["det_name"], "R00_SW1")
+        self.assertEqual(self.table.meta["extra"]["visit"], _VISIT)
+        self.assertEqual(self.table.meta["extra"]["band"], "r")
+        self.assertNotIn("donut_radius", self.table.meta["extra"])
+        self.assertNotIn("donut_radius", self.table.meta["intra"])
 
     def testEstimatorInfoIsEmpty(self) -> None:
         info = self.table.meta["estimatorInfo"]
