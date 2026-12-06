@@ -74,6 +74,9 @@ class DanishAlgorithm(WfAlgorithm):
         effective per-pixel variance becomes var + model + (alpha*model)**2,
         which caps per-pixel SNR. A value of 0 (the default) recovers the
         standard chi-squared loss.
+    atmMode : `str` or None, optional
+        Atmospheric PSF parameterization.  'fwhm' for scalar FWHM (default),
+        'ixx' for second moment tensor (Ixx, Ixy, Iyy) in arcsec^2.
     """
 
     def __init__(
@@ -86,12 +89,14 @@ class DanishAlgorithm(WfAlgorithm):
         doAoiThroughput: bool = False,
         systematicLossAlpha: float = 0.0,
         triangleMode: bool = False,
+        atmMode: str = "fwhm",
     ) -> None:
         self.binning = binning
         self.lstsqKwargs = lstsqKwargs if lstsqKwargs is not None else {}
         self.jointFitPair = jointFitPair
         self.modelSpiderShadows = modelSpiderShadows
         self.bkgOrder = bkgOrder
+        self.atmMode = atmMode
         self.doAoiThroughput = doAoiThroughput
         self.systematicLossAlpha = systematicLossAlpha
         self.triangleMode = triangleMode
@@ -393,15 +398,38 @@ class DanishAlgorithm(WfAlgorithm):
             thy=angle[1],
             npix=img.shape[0],
             bkg_order=self.bkgOrder,
+            atm_mode=self.atmMode,
             **model_kwargs,
         )
 
         # Create the initial guess for the model parameters
+        if self.atmMode == "fwhm":
+            fwhm = 1.0
+            Ixx = None
+            Iyy = None
+            Ixy = None
+            fwhm_bounds = [0.1, 5.0]
+            Ixx_bounds = None
+            Iyy_bounds = None
+            Ixy_bounds = None
+        else:
+            fwhm = None
+            Ixx = 1.0
+            Iyy = 1.0
+            Ixy = 0.0
+            fwhm_bounds = None
+            Ixx_bounds = [0.1, 5.0]
+            Iyy_bounds = [0.1, 5.0]
+            Ixy_bounds = [-5.0, 5.0]
+
         x0 = model.pack_params(
             flux=np.sum(img),
             dx=0.0,
             dy=0.0,
-            fwhm=1.0,
+            fwhm=fwhm,
+            Ixx=Ixx,
+            Iyy=Iyy,
+            Ixy=Ixy,
             bkg=[0.0] * model.nbkg,
             z_fit=[0.0] * len(nollIndices),
         )
@@ -410,7 +438,10 @@ class DanishAlgorithm(WfAlgorithm):
             flux=[0.0, np.inf],
             dx=[-np.inf, np.inf],
             dy=[-np.inf, np.inf],
-            fwhm=[0.1, 5.0],
+            fwhm=fwhm_bounds,
+            Ixx_bounds=Ixx_bounds,
+            Iyy_bounds=Iyy_bounds,
+            Ixy_bounds=Ixy_bounds,
             bkg=[[-np.inf, np.inf]] * model.nbkg,
             z_fit=[[-np.inf, np.inf]] * len(nollIndices),
         )
@@ -449,7 +480,16 @@ class DanishAlgorithm(WfAlgorithm):
             flux = params["flux"]
             dx = params["dx"]
             dy = params["dy"]
-            fwhm = params["fwhm"]
+            if self.atmMode == "fwhm":
+                fwhm = params["fwhm"]
+                Ixx = None
+                Iyy = None
+                Ixy = None
+            else:
+                fwhm = None
+                Ixx = params["Ixx"]
+                Iyy = params["Iyy"]
+                Ixy = params["Ixy"]
             bkg = params["bkg"]
             zkFit = np.array(params["z_fit"])
 
@@ -490,6 +530,9 @@ class DanishAlgorithm(WfAlgorithm):
             zkFit = np.full_like(zkStart, np.nan)
             zkSum = np.full_like(zkStart, np.nan)
             fwhm = np.nan
+            Ixx = np.nan
+            Iyy = np.nan
+            Ixy = np.nan
             dx = np.nan
             dy = np.nan
             flux = np.nan
@@ -520,6 +563,9 @@ class DanishAlgorithm(WfAlgorithm):
         # Save model scalars
         zkMeta = {
             "fwhm": fwhm,
+            "Ixx": Ixx,
+            "Iyy": Iyy,
+            "Ixy": Ixy,
             "model_dx": dx,
             "model_dy": dy,
             "chi_square": chi_sq,
@@ -640,6 +686,7 @@ class DanishAlgorithm(WfAlgorithm):
             thys=thys,
             npix=imgs[0].shape[0],
             bkg_order=self.bkgOrder,
+            atm_mode=self.atmMode,
             **model_kwargs,
             # galsim_params={'maximum_fft_size': 65536}
         )
@@ -651,11 +698,34 @@ class DanishAlgorithm(WfAlgorithm):
         # to be useful; the fit will either converge to something sensible
         # or result in a poor chi-square that can be filtered downstream.
         fluxes_init = [np.clip(np.sum(img), 1e3, 1e8) for img in imgs]
+
+        if self.atmMode == "fwhm":
+            fwhm = 1.0
+            Ixx = None
+            Iyy = None
+            Ixy = None
+            fwhm_bounds = [0.1, 5.0]
+            Ixx_bounds = None
+            Iyy_bounds = None
+            Ixy_bounds = None
+        else:
+            fwhm = None
+            Ixx = 1.0
+            Iyy = 1.0
+            Ixy = 0.0
+            fwhm_bounds = None
+            Ixx_bounds = [0.1, 5.0]
+            Iyy_bounds = [0.1, 5.0]
+            Ixy_bounds = [-5.0, 5.0]
+
         x0 = model.pack_params(
             fluxes=fluxes_init,
             dxs=[0.0, 0.0],
             dys=[0.0, 0.0],
-            fwhm=1.0,
+            fwhm=fwhm,
+            Ixx=Ixx,
+            Iyy=Iyy,
+            Ixy=Ixy,
             bkgs=[[0.0] * model.nbkg] * 2,
             wavefront_params=[0.0] * len(dzTerms),
         )
@@ -666,7 +736,10 @@ class DanishAlgorithm(WfAlgorithm):
             fluxes=[[0.0, np.inf]] * len(imgs),
             dxs=[[-np.inf, np.inf]] * len(imgs),
             dys=[[-np.inf, np.inf]] * len(imgs),
-            fwhm=[0.1, 5.0],
+            fwhm=fwhm_bounds,
+            Ixx_bounds=Ixx_bounds,
+            Iyy_bounds=Iyy_bounds,
+            Ixy_bounds=Ixy_bounds,
             bkgs=[[[-np.inf, np.inf]] * model.nbkg] * 2,
             wavefront_params=[[-np.inf, np.inf]] * len(dzTerms),
         )
@@ -752,7 +825,17 @@ class DanishAlgorithm(WfAlgorithm):
             fluxes = params["fluxes"]
             dxs = params["dxs"]
             dys = params["dys"]
-            fwhm = params["fwhm"]
+            if self.atmMode == "fwhm":
+                fwhm = params["fwhm"]
+                Ixx = None
+                Iyy = None
+                Ixy = None
+            else:
+                fwhm = None
+                Ixx = params["Ixx"]
+                Iyy = params["Iyy"]
+                Ixy = params["Ixy"]
+
             bkgs = params["bkgs"]
             zkFit = params["wavefront_params"]
 
@@ -797,6 +880,9 @@ class DanishAlgorithm(WfAlgorithm):
             # Fill dummy objects
             result = dict()
             fwhm = np.nan
+            Ixx = np.nan
+            Iyy = np.nan
+            Ixy = np.nan
             dxs = np.full(2, np.nan)
             dys = np.full(2, np.nan)
             fluxes = np.full(2, np.nan)
@@ -842,6 +928,9 @@ class DanishAlgorithm(WfAlgorithm):
         # Save model scalars
         zkMeta = {
             "fwhm": fwhm,
+            "Ixx": Ixx,
+            "Iyy": Iyy,
+            "Ixy": Ixy,
             "model_dx": dxs,
             "model_dy": dys,
             "chi_square": chi_sq,
@@ -983,7 +1072,12 @@ class DanishAlgorithm(WfAlgorithm):
 
                 # Average the Zernikes
                 zk = np.mean([zk1, zk2], axis=0)
-                zkMeta = {"fwhm": np.mean([zk1Meta["fwhm"], zk2Meta["fwhm"]])}
+                zkMeta = {
+                    "fwhm": np.mean([zk1Meta["fwhm"], zk2Meta["fwhm"]])
+                    "Ixx": np.mean([zk1Meta["Ixx"], zk2Meta["Ixx"]])
+                    "Iyy": np.mean([zk1Meta["Iyy"], zk2Meta["Iyy"]])
+                    "Ixy": np.mean([zk1Meta["Ixy"], zk2Meta["Ixy"]])
+                }
             else:
                 zk = zk1
                 zkMeta = zk1Meta
