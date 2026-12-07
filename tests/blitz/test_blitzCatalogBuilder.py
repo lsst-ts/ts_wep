@@ -41,6 +41,7 @@ from lsst.ts.wep.blitz.catalogBuilder import (
     _build_overlay_table,
     _CatalogOptions,
     _CatalogTimings,
+    _rotate_moments,
     _rotate_zk_to_eb,
 )
 from lsst.ts.wep.blitz.dataStructures import (
@@ -684,6 +685,31 @@ class TestBuildDonutCatalog(unittest.TestCase):
             self.assertIn("snr", table.colnames)
             self.assertEqual(len(table), 1)
 
+    def testSeeingTensorIsCarriedInCcsAndOcs(self) -> None:
+        """``group_i*_ccs`` is the fit as-is; ``_ocs`` is it rotated by rtp."""
+        donut = _donut(donut_id=1)
+        wf = _wf_donut(donut, fit_fwhm=1.0, fit_ixx=0.40, fit_iyy=0.30, fit_ixy=0.05)
+        rtp = np.deg2rad(30.0)
+        table = _build_donut_catalog([_result()], [_wf_group([wf])], [donut], [], 42, _options(), rtp_rad=rtp)
+        row = table[0]
+        for col, value in (("ixx", 0.40), ("iyy", 0.30), ("ixy", 0.05)):
+            self.assertEqual(row[f"group_{col}_ccs"], value * u.arcsec**2)
+            self.assertEqual(table[f"group_{col}_ocs"].unit, u.arcsec**2)
+        expected = _rotate_moments(0.40, 0.30, 0.05, rtp)
+        for col, value in zip(("ixx", "iyy", "ixy"), expected):
+            self.assertAlmostEqual(row[f"group_{col}_ocs"].to_value(u.arcsec**2), value)
+
+    def testSeeingTensorIsNaNInFwhmMode(self) -> None:
+        """A fit that did not use atmMode='ixx' leaves both frames NaN."""
+        donut = _donut(donut_id=1)
+        table = _build_donut_catalog(
+            [_result()], [_wf_group([_wf_donut(donut)])], [donut], [], 42, _options(), rtp_rad=0.3
+        )
+        self.assertEqual(table["group_fwhm"][0], 0.9 * u.arcsec)
+        for col in ("ixx", "iyy", "ixy"):
+            for frame in ("ccs", "ocs"):
+                self.assertTrue(np.isnan(table[f"group_{col}_{frame}"][0]), msg=f"{col}_{frame}")
+
     def testFitBkgCarriesDanishsFittedBackground(self) -> None:
         """The fitted background reaches the table at its configured width.
 
@@ -1204,6 +1230,37 @@ class TestBuildOverlayTable(unittest.TestCase):
         self.assertEqual(len(captured.records), 1)
         self.assertEqual(captured.records[0].levelname, "INFO")
         self.assertIn("7", captured.records[0].getMessage())
+
+
+class TestRotateMoments(unittest.TestCase):
+    """`_rotate_moments` rotates the seeing tensor like the field angles."""
+
+    def testZeroAngleIsIdentity(self) -> None:
+        np.testing.assert_allclose(_rotate_moments(0.4, 0.3, 0.05, 0.0), (0.4, 0.3, 0.05))
+
+    def testMatchesTheFieldAngleRotation(self) -> None:
+        """The tensor of a line along v rotates to the tensor along R v.
+
+        R is the matrix the catalog applies to ``thx_ccs``/``thy_ccs``, so
+        this pins the sign of the tensor rotation to the position columns.
+        """
+        vx, vy, theta = 0.8, -0.3, np.deg2rad(37.0)
+        c, s = np.cos(theta), np.sin(theta)
+        rx, ry = c * vx - s * vy, s * vx + c * vy
+        np.testing.assert_allclose(
+            _rotate_moments(vx * vx, vy * vy, vx * vy, theta), (rx * rx, ry * ry, rx * ry)
+        )
+
+    def testTraceIsInvariantAndEllipticityTurnsByTwiceTheAngle(self) -> None:
+        ixx, iyy, ixy, theta = 0.4, 0.3, 0.05, 0.6
+        rxx, ryy, rxy = _rotate_moments(ixx, iyy, ixy, theta)
+        self.assertAlmostEqual(rxx + ryy, ixx + iyy)
+        e_in = complex(ixx - iyy, 2 * ixy) / (ixx + iyy)
+        e_out = complex(rxx - ryy, 2 * rxy) / (rxx + ryy)
+        self.assertAlmostEqual(e_out, e_in * np.exp(2j * theta))
+
+    def testQuarterTurnSwapsAxes(self) -> None:
+        np.testing.assert_allclose(_rotate_moments(0.4, 0.3, 0.05, np.pi / 2), (0.3, 0.4, -0.05), atol=1e-15)
 
 
 if __name__ == "__main__":

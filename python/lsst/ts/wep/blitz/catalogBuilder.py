@@ -74,6 +74,38 @@ _OVERLAY_KINDS = (
 )
 
 
+def _rotate_moments(
+    ixx: np.ndarray, iyy: np.ndarray, ixy: np.ndarray, theta: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Rotate a second-moment tensor into a frame rotated by ``theta``.
+
+    Uses the same rotation matrix ``R`` as the catalog's field-angle columns
+    (``thx_ocs = cos*thx - sin*thy``, ``thy_ocs = sin*thx + cos*thy``), so a
+    tensor rotated with ``theta`` stays aligned with positions rotated by the
+    same angle: ``I' = R I R^T``.  The trace (``ixx + iyy``) is unchanged, and
+    the ellipticity ``(e1, e2)`` turns by ``2 * theta``.  Works the same with
+    or without units, and NaN stays NaN.
+
+    Parameters
+    ----------
+    ixx, iyy, ixy : `numpy.ndarray` or `astropy.units.Quantity`
+        Components of the tensor in the source frame.
+    theta : `float`
+        Rotation in radians.
+
+    Returns
+    -------
+    ixx, iyy, ixy : `numpy.ndarray` or `astropy.units.Quantity`
+        Components of the tensor in the rotated frame.
+    """
+    c, s = np.cos(theta), np.sin(theta)
+    return (
+        c * c * ixx - 2 * c * s * ixy + s * s * iyy,
+        s * s * ixx + 2 * c * s * ixy + c * c * iyy,
+        c * s * (ixx - iyy) + (c * c - s * s) * ixy,
+    )
+
+
 def _rotate_zk_to_eb(
     zk_list: Sequence[u.Quantity | np.ndarray],
     thx: np.ndarray,
@@ -788,11 +820,12 @@ def _build_donut_catalog(
             "group_fit_optimality": wd.fit_optimality,
             "group_fit_outcome": wd.fit_outcome,
             # Always set: with atmMode="ixx" it is the tensor's effective
-            # FWHM. The tensor is NaN with atmMode="fwhm".
+            # FWHM. The tensor is NaN with atmMode="fwhm".  It is fit on CCS
+            # stamps, so it is in CCS; the _ocs copies are added below.
             "group_fwhm": wd.fit_fwhm * u.arcsec,
-            "group_ixx": wd.fit_ixx * u.arcsec**2,
-            "group_iyy": wd.fit_iyy * u.arcsec**2,
-            "group_ixy": wd.fit_ixy * u.arcsec**2,
+            "group_ixx_ccs": wd.fit_ixx * u.arcsec**2,
+            "group_iyy_ccs": wd.fit_iyy * u.arcsec**2,
+            "group_ixy_ccs": wd.fit_ixy * u.arcsec**2,
             # The rest are per-donut, even inside a joint fit.
             "fit_dx": wd.fit_dx * u.arcsec,
             "fit_dy": wd.fit_dy * u.arcsec,
@@ -834,6 +867,14 @@ def _build_donut_catalog(
     table["thy_ocs"] = np.sin(rtp_rad) * table["thx_ccs"] + np.cos(rtp_rad) * table["thy_ccs"]
     table["zk_deviation_ocs"] = _rotate_zk(zk_deviation_um, -rtp_rad) * u.micron
     table["zk_intrinsic_ocs"] = _rotate_zk(zk_intrinsic_um, -rtp_rad) * u.micron
+    # The seeing tensor is rotated like the field angles above, not like the
+    # Zernikes, whose coefficient rotation has its own sign convention.
+    ixx_ocs, iyy_ocs, ixy_ocs = _rotate_moments(
+        table["group_ixx_ccs"], table["group_iyy_ccs"], table["group_ixy_ccs"], rtp_rad
+    )
+    table["group_ixx_ocs"] = ixx_ocs
+    table["group_iyy_ocs"] = iyy_ocs
+    table["group_ixy_ocs"] = ixy_ocs
     # The visit this table is *for*. Full-array mode has two visits in the
     # visit_id column (one per side of focus) and this is the extra-focal one,
     # so it is deliberately not named visit_id: with group_id it forms the
