@@ -519,7 +519,8 @@ class WfDonutResult:
     fit_flux : float
         Fitted flux.
     fit_fwhm : float
-        Fitted seeing FWHM in arcseconds; NaN unless ``atmMode="fwhm"``.
+        Fitted seeing FWHM in arcseconds; with ``atmMode="ixx"``, the
+        effective FWHM of the fitted second-moment tensor.
     blend_frac : float
         Fraction of the stamp flux attributed to blends.
     group_id : str

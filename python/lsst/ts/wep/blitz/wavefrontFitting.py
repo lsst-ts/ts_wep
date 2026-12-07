@@ -113,7 +113,12 @@ def _atm_x0_and_bounds(atm_mode: str, kolm_const: float) -> tuple[dict[str, floa
 
 
 def _atm_results(params: dict[str, Any]) -> dict[str, float]:
-    """The atmospheric fit values for `_LstsqFitResult`, NaN where unfit.
+    """The atmospheric fit values for `_LstsqFitResult`.
+
+    In ``"ixx"`` mode ``fwhm`` is the effective FWHM of the fitted tensor,
+    ``sqrt((Ixx + Iyy) / 2) / KOLM_CONST`` -- the conversion danish itself
+    uses to size the elliptical kernel -- so a seeing estimate (and the blur
+    clip that reads it) is available in either mode.
 
     Parameters
     ----------
@@ -124,15 +129,16 @@ def _atm_results(params: dict[str, Any]) -> dict[str, float]:
     Returns
     -------
     atm : `dict` [`str`, `float`]
-        ``fwhm``, ``ixx``, ``iyy`` and ``ixy``; the ones the model's mode
-        did not fit are NaN.
+        ``fwhm``, ``ixx``, ``iyy`` and ``ixy``.  ``fwhm`` is always set;
+        the tensor is NaN in ``"fwhm"`` mode.
     """
-    return {
-        "fwhm": float(params.get("fwhm", np.nan)),
-        "ixx": float(params.get("Ixx", np.nan)),
-        "iyy": float(params.get("Iyy", np.nan)),
-        "ixy": float(params.get("Ixy", np.nan)),
-    }
+    ixx = float(params.get("Ixx", np.nan))
+    iyy = float(params.get("Iyy", np.nan))
+    if "fwhm" in params:
+        fwhm = float(params["fwhm"])
+    else:
+        fwhm = float(np.sqrt((ixx + iyy) / 2) / danish.DZMultiDonutModel.KOLM_CONST)
+    return {"fwhm": fwhm, "ixx": ixx, "iyy": iyy, "ixy": float(params.get("Ixy", np.nan))}
 
 
 def _jacobian_callable(model: Any, jacobian_format: str) -> Callable[..., Any]:
@@ -620,8 +626,10 @@ class WavefrontFittingConfig(pexConfig.Config):
         default="fwhm",
         optional=False,
         doc=(
-            "Parameterization of danish's atmospheric (seeing) kernel. The "
-            "fitted values of the unused parameterization are reported as NaN."
+            "Parameterization of danish's atmospheric (seeing) kernel. In "
+            "'ixx' mode the reported fwhm is the effective FWHM "
+            "sqrt((Ixx + Iyy) / 2) / KOLM_CONST; in 'fwhm' mode the tensor "
+            "is reported as NaN."
         ),
         allowed={
             "fwhm": "Round Kolmogorov kernel with a scalar FWHM in arcsec.",
@@ -792,7 +800,7 @@ class _LstsqFitResult:
         Fitted background coefficients per donut, or ``None`` on failure.
     fwhm : `float`
         Fitted atmospheric seeing FWHM in arcsec, shared across the group;
-        NaN unless ``atmMode="fwhm"``.
+        the tensor's effective FWHM when ``atmMode="ixx"``.
     nfev : `int`, optional
         Number of residual-function evaluations.
     cost : `float`, optional

@@ -105,13 +105,17 @@ class TestAtmMode(unittest.TestCase):
         self.assertEqual(set(x0), {"fwhm"})
         self.assertEqual(bounds["fwhm"], list(_FWHM_BOUNDS))
 
-    def testUnfitParameterizationIsNan(self) -> None:
+    def testFwhmAlwaysSetTensorNanInFwhmMode(self) -> None:
         fwhm = _atm_results({"fwhm": 0.8})
         self.assertEqual(fwhm["fwhm"], 0.8)
         for key in ("ixx", "iyy", "ixy"):
             self.assertTrue(np.isnan(fwhm[key]))
         ixx = _atm_results({"Ixx": 0.3, "Iyy": 0.4, "Ixy": 0.05})
-        self.assertTrue(np.isnan(ixx["fwhm"]))
+        k = danish.DZMultiDonutModel.KOLM_CONST
+        self.assertAlmostEqual(ixx["fwhm"], np.sqrt(0.35) / k)
+        # A round tensor maps back to the FWHM it was built from.
+        round_ = _atm_results({"Ixx": (k * 0.9) ** 2, "Iyy": (k * 0.9) ** 2, "Ixy": 0.0})
+        self.assertAlmostEqual(round_["fwhm"], 0.9)
         self.assertEqual((ixx["ixx"], ixx["iyy"], ixx["ixy"]), (0.3, 0.4, 0.05))
 
     def _fit(self, atm_mode: str, **truth: float) -> Any:
@@ -178,10 +182,11 @@ class TestAtmMode(unittest.TestCase):
         for value in (result.ixx, result.iyy, result.ixy):
             self.assertTrue(np.isnan(value))
 
-    def testIxxModeFillsTheTensorOnly(self) -> None:
+    def testIxxModeFillsTheTensorAndEffectiveFwhm(self) -> None:
         result = self._fit("ixx", Ixx=0.40, Iyy=0.30, Ixy=0.05)
         self.assertEqual(result.outcome, "ok")
-        self.assertTrue(np.isnan(result.fwhm))
+        k = danish.DZMultiDonutModel.KOLM_CONST
+        self.assertAlmostEqual(result.fwhm, np.sqrt(0.35) / k, places=3)
         np.testing.assert_allclose([result.ixx, result.iyy, result.ixy], [0.40, 0.30, 0.05], atol=1e-3)
 
 
