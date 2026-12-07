@@ -26,9 +26,18 @@ from __future__ import annotations
 import unittest
 from typing import Any
 
+import danish
 import numpy as np
 
-from lsst.ts.wep.blitz.wavefrontFitting import _bkg_free_model
+from lsst.ts.wep.blitz.dataStructures import _WfGroup
+from lsst.ts.wep.blitz.wavefrontFitting import (
+    _DANISH_FIELD_RADIUS_RAD,
+    _FWHM_BOUNDS,
+    WavefrontFittingTask,
+    _atm_results,
+    _atm_x0_and_bounds,
+    _bkg_free_model,
+)
 
 
 class _FakeMultiDonutModel:
@@ -74,6 +83,106 @@ class TestBkgFreeModel(unittest.TestCase):
         # The one donut's image, not the whole (nstar, npix, npix) stack.
         self.assertEqual(out.shape, (npix, npix))
         np.testing.assert_array_equal(out, danish_model.stack[donut_idx])
+
+
+class TestAtmMode(unittest.TestCase):
+    """`atmMode` selects danish's seeing parameterization end to end."""
+
+    def testFwhmIsTheDefault(self) -> None:
+        self.assertEqual(WavefrontFittingTask.ConfigClass().atmMode, "fwhm")
+
+    def testIxxBoundsMatchTheFwhmBounds(self) -> None:
+        """The two modes span the same seeing, via danish's conversion."""
+        k = danish.DZMultiDonutModel.KOLM_CONST
+        x0, bounds = _atm_x0_and_bounds("ixx", k)
+        lo, hi = ((k * f) ** 2 for f in _FWHM_BOUNDS)
+        self.assertEqual(set(x0), {"Ixx", "Iyy", "Ixy"})
+        self.assertEqual(x0["Ixy"], 0.0)
+        np.testing.assert_allclose(bounds["Ixx"], [lo, hi])
+        np.testing.assert_allclose(bounds["Iyy"], [lo, hi])
+        np.testing.assert_allclose(bounds["Ixy"], [-hi, hi])
+        x0, bounds = _atm_x0_and_bounds("fwhm", k)
+        self.assertEqual(set(x0), {"fwhm"})
+        self.assertEqual(bounds["fwhm"], list(_FWHM_BOUNDS))
+
+    def testUnfitParameterizationIsNan(self) -> None:
+        fwhm = _atm_results({"fwhm": 0.8})
+        self.assertEqual(fwhm["fwhm"], 0.8)
+        for key in ("ixx", "iyy", "ixy"):
+            self.assertTrue(np.isnan(fwhm[key]))
+        ixx = _atm_results({"Ixx": 0.3, "Iyy": 0.4, "Ixy": 0.05})
+        self.assertTrue(np.isnan(ixx["fwhm"]))
+        self.assertEqual((ixx["ixx"], ixx["iyy"], ixx["ixy"]), (0.3, 0.4, 0.05))
+
+    def _fit(self, atm_mode: str, **truth: float) -> Any:
+        """Fit two simulated donuts with a real danish model.
+
+        The images are drawn by the same model at ``truth``, so a converged
+        fit must recover it.
+        """
+        config = WavefrontFittingTask.ConfigClass()
+        config.atmMode = atm_mode
+        config.nollIndices = [4, 5, 6]
+        config.logPerGroup = False
+        # Noise-free images: tight tolerances so recovery is a real check.
+        config.lstsqKwargs.update(xtol=1e-8, ftol=1e-8, gtol=1e-8)
+        task = WavefrontFittingTask(config=config)
+        group = _WfGroup(donuts=[], group_id="g", band="r", rtp=0.0, alt=None)
+        factory = task._build_wf_factory(group)
+        z_ref = np.zeros(23)
+        z_ref[4] = 2.4e-5
+        model = danish.DZMultiDonutModel(
+            factory,
+            z_refs=[z_ref, -z_ref],
+            dz_terms=[(1, j) for j in config.nollIndices],
+            field_radius=_DANISH_FIELD_RADIUS_RAD,
+            thxs=[0.02, 0.02],
+            thys=[0.0, 0.0],
+            npix=91,
+            bkg_order=config.bkgOrder,
+            atm_mode=atm_mode,
+        )
+        imgs = model.model(
+            fluxes=[1e5, 1e5],
+            dxs=[0.0, 0.0],
+            dys=[0.0, 0.0],
+            wavefront_params=[0.0] * 3,
+            bkgs=[(0.0,)] * 2,
+            **truth,
+        )
+        imgs = [np.asarray(img) for img in imgs]
+        atm_x0, atm_bounds = _atm_x0_and_bounds(atm_mode, model.KOLM_CONST)
+        x0 = model.pack_params(
+            fluxes=[1e5, 1e5],
+            dxs=[0.0, 0.0],
+            dys=[0.0, 0.0],
+            wavefront_params=[0.0] * 3,
+            bkgs=[[0.0]] * 2,
+            **atm_x0,
+        )
+        bounds = model.pack_params(
+            fluxes=[[0.0, np.inf]] * 2,
+            dxs=[[-60.0, 60.0]] * 2,
+            dys=[[-60.0, 60.0]] * 2,
+            wavefront_params=[[-np.inf, np.inf]] * 3,
+            bkgs=[[[-np.inf, np.inf]]] * 2,
+            **atm_bounds,
+        )
+        bounds = [list(b) for b in zip(*bounds)]
+        return task._run_lstsq_fit(model, x0, bounds, imgs, [1.0, 1.0], 60.0, "test")
+
+    def testFwhmModeFillsFwhmOnly(self) -> None:
+        result = self._fit("fwhm", fwhm=0.9)
+        self.assertEqual(result.outcome, "ok")
+        self.assertAlmostEqual(result.fwhm, 0.9, places=3)
+        for value in (result.ixx, result.iyy, result.ixy):
+            self.assertTrue(np.isnan(value))
+
+    def testIxxModeFillsTheTensorOnly(self) -> None:
+        result = self._fit("ixx", Ixx=0.40, Iyy=0.30, Ixy=0.05)
+        self.assertEqual(result.outcome, "ok")
+        self.assertTrue(np.isnan(result.fwhm))
+        np.testing.assert_allclose([result.ixx, result.iyy, result.ixy], [0.40, 0.30, 0.05], atol=1e-3)
 
 
 if __name__ == "__main__":

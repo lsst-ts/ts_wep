@@ -73,6 +73,67 @@ from .utils import (
 # field of view for a physically sensible default.
 _DANISH_FIELD_RADIUS_RAD = np.deg2rad(1.85)
 
+# Bounds on the fitted seeing FWHM, in arcsec. The floor is an FFT guard: maxk
+# goes as 1/fwhm, so a fwhm under ~0.013" blows galsim's maximum_fft_size.
+_FWHM_BOUNDS = (0.3, 5.0)
+_FWHM_INIT = 1.0
+
+
+def _atm_x0_and_bounds(atm_mode: str, kolm_const: float) -> tuple[dict[str, float], dict[str, list[float]]]:
+    """Initial guess and bounds for danish's atmospheric parameters.
+
+    In ``"ixx"`` mode the second-moment tensor is seeded and bounded to match
+    ``"fwhm"`` mode via danish's own conversion, ``Ixx = Iyy = (K * fwhm)**2``
+    with ``K = model.KOLM_CONST``, so the two modes explore comparable seeing.
+
+    Parameters
+    ----------
+    atm_mode : `str`
+        ``"fwhm"`` or ``"ixx"``.
+    kolm_const : `float`
+        The model's ``KOLM_CONST`` (moment radius of a unit-FWHM Kolmogorov).
+
+    Returns
+    -------
+    x0 : `dict` [`str`, `float`]
+        Keyword arguments for ``model.pack_params`` setting the initial guess.
+    bounds : `dict` [`str`, `list` [`float`]]
+        Keyword arguments for ``model.pack_params`` setting the bounds.
+    """
+    if atm_mode == "fwhm":
+        return {"fwhm": _FWHM_INIT}, {"fwhm": list(_FWHM_BOUNDS)}
+    i_init = (kolm_const * _FWHM_INIT) ** 2
+    i_lo, i_hi = ((kolm_const * f) ** 2 for f in _FWHM_BOUNDS)
+    # Box bounds cannot express positive-definiteness (Ixy**2 < Ixx*Iyy); a fit
+    # that wanders past it is caught as an exception by `_run_lstsq_fit`.
+    return (
+        {"Ixx": i_init, "Iyy": i_init, "Ixy": 0.0},
+        {"Ixx": [i_lo, i_hi], "Iyy": [i_lo, i_hi], "Ixy": [-i_hi, i_hi]},
+    )
+
+
+def _atm_results(params: dict[str, Any]) -> dict[str, float]:
+    """The atmospheric fit values for `_LstsqFitResult`, NaN where unfit.
+
+    Parameters
+    ----------
+    params : `dict` [`str`, `Any`]
+        Output of ``model.unpack_params``, which holds ``fwhm`` in ``"fwhm"``
+        mode and ``Ixx``/``Iyy``/``Ixy`` in ``"ixx"`` mode.
+
+    Returns
+    -------
+    atm : `dict` [`str`, `float`]
+        ``fwhm``, ``ixx``, ``iyy`` and ``ixy``; the ones the model's mode
+        did not fit are NaN.
+    """
+    return {
+        "fwhm": float(params.get("fwhm", np.nan)),
+        "ixx": float(params.get("Ixx", np.nan)),
+        "iyy": float(params.get("Iyy", np.nan)),
+        "ixy": float(params.get("Ixy", np.nan)),
+    }
+
 
 def _jacobian_callable(model: Any, jacobian_format: str) -> Callable[..., Any]:
     """The Jacobian to hand `least_squares`, per `jacobianFormat`.
@@ -448,7 +509,9 @@ def _build_wf_groups(
 # log level. Parent-process code should keep using `self.log`.
 _log = logging.getLogger(__name__)
 
-_DZ_MODEL_KEYS = ("fluxes", "dxs", "dys", "fwhm", "wavefront_params", "bkgs")
+# `model.unpack_params` holds either `fwhm` or `Ixx`/`Iyy`/`Ixy`, per the
+# model's `atm_mode`; callers keep only the keys present.
+_DZ_MODEL_KEYS = ("fluxes", "dxs", "dys", "fwhm", "Ixx", "Iyy", "Ixy", "wavefront_params", "bkgs")
 
 
 def _wf_fitting_worker(group: _WfGroup) -> WfGroupResult:
@@ -551,6 +614,20 @@ class WavefrontFittingConfig(pexConfig.Config):
             "dense": "model.jac -- a dense ndarray.",
             "csr": "model.jac_sparse in CSR.",
             "csc": "model.jac_sparse in CSC.",
+        },
+    )
+    atmMode: pexConfig.ChoiceField[str] = pexConfig.ChoiceField[str](
+        default="fwhm",
+        optional=False,
+        doc=(
+            "Parameterization of danish's atmospheric (seeing) kernel. The "
+            "fitted values of the unused parameterization are reported as NaN."
+        ),
+        allowed={
+            "fwhm": "Round Kolmogorov kernel with a scalar FWHM in arcsec.",
+            "ixx": (
+                "Elliptical Kolmogorov kernel from the second-moment tensor (Ixx, Iyy, Ixy) in arcsec^2."
+            ),
         },
     )
     logPerGroup: pexConfig.Field[bool] = pexConfig.Field[bool](
@@ -714,7 +791,8 @@ class _LstsqFitResult:
     bkgs : `list` [`numpy.typing.NDArray` [`numpy.float64`] or `None`]
         Fitted background coefficients per donut, or ``None`` on failure.
     fwhm : `float`
-        Fitted atmospheric seeing FWHM in arcsec, shared across the group.
+        Fitted atmospheric seeing FWHM in arcsec, shared across the group;
+        NaN unless ``atmMode="fwhm"``.
     nfev : `int`, optional
         Number of residual-function evaluations.
     cost : `float`, optional
@@ -732,6 +810,9 @@ class _LstsqFitResult:
         Error description on failure.
     outcome : `FitOutcome`, optional
         Which mutually exclusive fit path produced this result.
+    ixx, iyy, ixy : `float`, optional
+        Fitted atmospheric second-moment tensor in arcsec^2, shared across
+        the group; NaN unless ``atmMode="ixx"``.
     """
 
     # All outputs from _run_lstsq_fit as first-class typed fields.
@@ -754,6 +835,9 @@ class _LstsqFitResult:
     error: str = ""
     # Which of the mutually exclusive fit paths produced this result.
     outcome: FitOutcome = ""
+    ixx: float = float("nan")
+    iyy: float = float("nan")
+    ixy: float = float("nan")
 
     def __post_init__(self) -> None:
         """Validate ``outcome`` after dataclass initialization.
@@ -993,14 +1077,16 @@ class WavefrontFittingTask(pipeBase.Task):
             thys=thys,
             npix=npix,
             bkg_order=self.config.bkgOrder,
+            atm_mode=self.config.atmMode,
             loss_fn=self._build_loss_fn(),
         )
+        atm_x0, atm_bounds = _atm_x0_and_bounds(self.config.atmMode, model.KOLM_CONST)
         fluxes_init = [np.clip(np.sum(img), 1e3, 1e9) for img in imgs]
         x0 = model.pack_params(
             fluxes=fluxes_init,
             dxs=[0.0] * n,
             dys=[0.0] * n,
-            fwhm=1.0,
+            **atm_x0,
             bkgs=[[0.0] * model.nbkg] * n,
             wavefront_params=[0.0] * len(dz_terms),
         )
@@ -1012,9 +1098,8 @@ class WavefrontFittingTask(pipeBase.Task):
             # over 8192 on a side, which raises).
             dxs=[[-60.0, 60.0]] * n,
             dys=[[-60.0, 60.0]] * n,
-            # Arcsec. The floor is likewise an FFT guard: maxk goes as 1/fwhm,
-            # so a fwhm under ~0.013" blows the same limit.
-            fwhm=[0.3, 5.0],
+            # See `_FWHM_BOUNDS`: its floor is likewise an FFT guard.
+            **atm_bounds,
             bkgs=[[[-np.inf, np.inf]] * model.nbkg] * n,
             wavefront_params=[[-np.inf, np.inf]] * len(dz_terms),
         )
@@ -1053,6 +1138,9 @@ class WavefrontFittingTask(pipeBase.Task):
                     fit_dy=float(fit_result.dys[i]),
                     fit_flux=float(fit_result.fluxes[i]),
                     fit_fwhm=fit_result.fwhm,
+                    fit_ixx=fit_result.ixx,
+                    fit_iyy=fit_result.iyy,
+                    fit_ixy=fit_result.ixy,
                     fit_bkg=fit_result.bkgs[i],
                     blend_frac=fit_result.blend_fracs[i],
                     group_id=group.group_id,
@@ -1353,7 +1441,7 @@ class WavefrontFittingTask(pipeBase.Task):
             try:
                 params = model.unpack_params(x0)
                 zk_dev = np.zeros(len(noll_indices))
-                model_imgs = model.model(**{k: params[k] for k in _DZ_MODEL_KEYS})
+                model_imgs = model.model(**{k: params[k] for k in _DZ_MODEL_KEYS if k in params})
                 bkg_stds = [np.sqrt(v) for v in bkg_vars]
                 blend_fracs = [
                     _blend_frac(
@@ -1376,7 +1464,7 @@ class WavefrontFittingTask(pipeBase.Task):
                     dxs=params["dxs"],
                     dys=params["dys"],
                     bkgs=[np.asarray(b, dtype=float) for b in params["bkgs"]],
-                    fwhm=params["fwhm"],
+                    **_atm_results(params),
                     nfev=0,
                     cost=float("nan"),
                     optimality=float("nan"),
@@ -1411,7 +1499,7 @@ class WavefrontFittingTask(pipeBase.Task):
                 elapsed = time.perf_counter() - t0
                 params = model.unpack_params(result.x)
                 zk_dev = np.array(params["wavefront_params"])
-                model_imgs = model.model(**{k: params[k] for k in _DZ_MODEL_KEYS})
+                model_imgs = model.model(**{k: params[k] for k in _DZ_MODEL_KEYS if k in params})
                 bkg_stds = [np.sqrt(v) for v in bkg_vars]
                 blend_fracs = [
                     _blend_frac(
@@ -1439,7 +1527,7 @@ class WavefrontFittingTask(pipeBase.Task):
                     dxs=params["dxs"],
                     dys=params["dys"],
                     bkgs=[np.asarray(b, dtype=float) for b in params["bkgs"]],
-                    fwhm=params["fwhm"],
+                    **_atm_results(params),
                     nfev=result.nfev,
                     cost=result.cost,
                     optimality=result.optimality,

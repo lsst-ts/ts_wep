@@ -787,7 +787,11 @@ def _build_donut_catalog(
             "group_fit_cost": wd.fit_cost,
             "group_fit_optimality": wd.fit_optimality,
             "group_fit_outcome": wd.fit_outcome,
+            # Only the atmMode in use is fit; the other is NaN.
             "group_fwhm": wd.fit_fwhm * u.arcsec,
+            "group_ixx": wd.fit_ixx * u.arcsec**2,
+            "group_iyy": wd.fit_iyy * u.arcsec**2,
+            "group_ixy": wd.fit_ixy * u.arcsec**2,
             # The rest are per-donut, even inside a joint fit.
             "fit_dx": wd.fit_dx * u.arcsec,
             "fit_dy": wd.fit_dy * u.arcsec,

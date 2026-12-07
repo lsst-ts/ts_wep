@@ -519,7 +519,7 @@ class WfDonutResult:
     fit_flux : float
         Fitted flux.
     fit_fwhm : float
-        Fitted seeing FWHM in arcseconds.
+        Fitted seeing FWHM in arcseconds; NaN unless ``atmMode="fwhm"``.
     blend_frac : float
         Fraction of the stamp flux attributed to blends.
     group_id : str
@@ -529,6 +529,9 @@ class WfDonutResult:
     fit_bkg : numpy.ndarray or None, optional
         Danish's fitted background coefficients, length ``model.nbkg``;
         None where no fit produced them, empty at ``bkgOrder=-1``.
+    fit_ixx, fit_iyy, fit_ixy : float, optional
+        Fitted seeing second-moment tensor in arcsec^2; NaN unless
+        ``atmMode="ixx"``.
     """
 
     donut_id: int
@@ -556,6 +559,9 @@ class WfDonutResult:
     # Danish's fitted background coefficients, length `model.nbkg`; None where
     # no fit produced them, and empty at bkgOrder=-1.
     fit_bkg: npt.NDArray[np.float64] | None = None
+    fit_ixx: float = float("nan")
+    fit_iyy: float = float("nan")
+    fit_ixy: float = float("nan")
 
 
 # Sentinel for "no fit consumed this donut". All-NaN Zernikes, empty strings,
