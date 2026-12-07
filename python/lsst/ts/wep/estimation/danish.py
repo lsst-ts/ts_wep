@@ -1073,10 +1073,10 @@ class DanishAlgorithm(WfAlgorithm):
                 # Average the Zernikes
                 zk = np.mean([zk1, zk2], axis=0)
                 zkMeta = {
-                    "fwhm": np.mean([zk1Meta["fwhm"], zk2Meta["fwhm"]])
-                    "Ixx": np.mean([zk1Meta["Ixx"], zk2Meta["Ixx"]])
-                    "Iyy": np.mean([zk1Meta["Iyy"], zk2Meta["Iyy"]])
-                    "Ixy": np.mean([zk1Meta["Ixy"], zk2Meta["Ixy"]])
+                    "fwhm": np.mean([zk1Meta["fwhm"], zk2Meta["fwhm"]]),
+                    "Ixx": np.mean([zk1Meta["Ixx"], zk2Meta["Ixx"]]),
+                    "Iyy": np.mean([zk1Meta["Iyy"], zk2Meta["Iyy"]]),
+                    "Ixy": np.mean([zk1Meta["Ixy"], zk2Meta["Ixy"]]),
                 }
             else:
                 zk = zk1
