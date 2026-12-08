@@ -228,7 +228,7 @@ class DonutSizeCorrelator:
     def donutLikenessMap(
         binned: np.ndarray,
         binningFactor: int,
-        diameters: tuple[int, ...] = (40, 60, 90, 140, 210, 320, 480),
+        diameters: tuple[int, ...] = (40, 60, 90, 140, 210, 320),
         maskThreshold: float = -1.0,
         maskFracMax: float = 0.2,
     ) -> np.ndarray:
@@ -236,7 +236,7 @@ class DonutSizeCorrelator:
 
         The binned image is correlated with a set of annular templates
         spanning the plausible donut-size range. Each correlation is
-        normalized by the template's own energy so that the score
+        normalized by the template's own flux so that the score
         reflects match quality (shape) rather than raw brightness.
         Taking the maximum across templates yields a scale-invariant
         donut-likeness map: bright crescents (partial or mask-clipped
@@ -270,7 +270,7 @@ class DonutSizeCorrelator:
             diameters are scaled down by this factor to match.
         diameters : tuple[int], optional
             Full-resolution donut diameters (pixels) to probe.
-            Default is (40, 60, 90, 140, 210, 320, 480), spanning the
+            Default is (40, 60, 90, 140, 210, 320), spanning the
             plausible donut-size range with ~1.5x geometric spacing.
         maskThreshold : float, optional
             Binned pixels below this value are treated as masked.
@@ -534,7 +534,7 @@ class DonutSizeCorrelator:
         image: np.ndarray,
         dMin: int | None = 10,
         dMax: int | None = 500,
-        nCenters: int = 5,
+        nCenters: int = 3,
     ) -> tuple[int | float, np.ndarray, np.ndarray]:
         """Get donut diameter by correlating the image.
 
@@ -557,7 +557,7 @@ class DonutSizeCorrelator:
             Maximum donut diameter in pixels. Default is 500.
         nCenters : int, optional
             Number of candidate donut locations to measure and take the
-            median over. Default is 5.
+            median over. Default is 3.
 
         Returns
         -------
