@@ -320,7 +320,7 @@ class TestFamGrouping(FamPairingTestCase):
             intra_source="refcat",
             extra_source="refcat",
             band="r",
-            rtp_deg=None,
+            rtp_deg=0.0,
             alt_rad=None,
         )
 

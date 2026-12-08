@@ -324,7 +324,7 @@ def _build_wf_groups(
     mode: str,
     results_by_det: dict[str, list[Donut]],
     band: str,
-    rtp_deg: float | None,
+    rtp_deg: float,
     boresight_alt_rad: float | None,
 ) -> tuple[list[_WfGroup], list[Donut], str]:
     """Build `_WfGroup` work units from per-detector catalogs, for corner mode.
@@ -364,8 +364,8 @@ def _build_wf_groups(
         Detector name -> accepted donuts on that detector.
     band : `str`
         Photometric band, passed through to every group.
-    rtp_deg : `float` or `None`
-        Boresight rotation (spider angle) in degrees.
+    rtp_deg : `float`
+        Rotator telescope position (rotTelPos) in degrees.
     boresight_alt_rad : `float` or `None`
         Boresight altitude in radians.
 

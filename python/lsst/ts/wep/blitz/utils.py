@@ -273,9 +273,7 @@ def _rot_tel_pos_rad(visit_info: VisitInfo) -> float:
 
     Both blitz tasks need this and neither can avoid computing it: the
     CCS -> OCS Zernike rotation the output catalog applies is a function of it,
-    whereas modeling spider shadows -- the other consumer -- is opt-in.  So it
-    is always evaluated, and each caller decides separately whether to hand the
-    degrees form to the fitter.
+    and so is the OCS term of the intrinsic Zernike lookup.
 
     The interval is closed at ``-pi``, not at ``+pi``: ``(x + pi) % 2pi - pi``
     sends both ends to ``-pi``.  Both call sites' comments used to claim
@@ -488,8 +486,8 @@ class CowStore:
         Whether to save wavefront images. Full-array mode only.
     band : str
         The observing band. Full-array mode only.
-    rtp_deg : float or None
-        rotTelPos in degrees, or None. Full-array mode only.
+    rtp_deg : float
+        rotTelPos in degrees. Full-array mode only.
     boresight_alt_rad : float or None
         Boresight altitude in radians, or None. Full-array mode only.
     intra_exposure : int
@@ -536,7 +534,7 @@ class CowStore:
     save_stamps: bool
     save_wf_images: bool
     band: str
-    rtp_deg: float | None
+    rtp_deg: float
     boresight_alt_rad: float | None
     intra_exposure: int
     extra_exposure: int
@@ -674,7 +672,7 @@ class CowStore:
         save_stamps: bool,
         save_wf_images: bool,
         band: str,
-        rtp_deg: float | None,
+        rtp_deg: float,
         boresight_alt_rad: float | None,
         intra_exposure: int,
         extra_exposure: int,
@@ -728,8 +726,8 @@ class CowStore:
             Whether to save wavefront images.
         band : str
             The observing band.
-        rtp_deg : float or None
-            rotTelPos in degrees, or None.
+        rtp_deg : float
+            rotTelPos in degrees.
         boresight_alt_rad : float or None
             Boresight altitude in radians, or None.
         intra_exposure : int

@@ -928,7 +928,7 @@ class DonutBlitzFamTask(pipeBase.PipelineTask):
             )
 
         rtp_rad = _rot_tel_pos_rad(visit_info)
-        rtp_deg = np.degrees(rtp_rad) if self.wavefrontFit.config.modelSpiderShadows else None
+        rtp_deg = np.degrees(rtp_rad)
         boresight_alt_rad = visit_info.boresightAzAlt.getLatitude().asRadians()
 
         photo_filter_name = (
@@ -1097,7 +1097,7 @@ class DonutBlitzFamTask(pipeBase.PipelineTask):
         intra_exp: int,
         extra_exp: int,
         band: str,
-        rtp_deg: float | None,
+        rtp_deg: float,
         boresight_alt_rad: float | None,
         photo_filter_name: str,
     ) -> None:
@@ -1124,9 +1124,8 @@ class DonutBlitzFamTask(pipeBase.PipelineTask):
             Extra-focal exposure id.
         band : `str`
             Exposure band, used to resolve the batoid optics model.
-        rtp_deg : `float` or `None`
-            Rotator telescope position in degrees, or None when spider-shadow
-            modeling is disabled.
+        rtp_deg : `float`
+            Rotator telescope position in degrees.
         boresight_alt_rad : `float` or `None`
             Boresight altitude in radians.
         photo_filter_name : `str`
