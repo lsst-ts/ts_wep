@@ -629,6 +629,10 @@ class DonutBlitzFamConfig(
         in favor of the aggregated per-detector summaries.
         """
         super().setDefaults()
+        amp_config = self.isr.overscanCamera.defaultDetectorConfig.defaultAmpConfig
+        amp_config.parallelOverscanConfig.parallelOverscanImageThreshold = np.inf
+        self.isr.crosstalk.doCrosstalkMask = False  # Skip the unused crosstalk mask plane
+
         self.isr.doAmpOffset = False
         self.isr.ampOffset.doApplyAmpOffset = False
         self.isr.doBrighterFatter = False
