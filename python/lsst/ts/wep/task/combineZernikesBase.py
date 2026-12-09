@@ -27,6 +27,7 @@ from typing import Any, Callable
 
 import numpy as np
 from astropy.table import Table
+from astropy.units import Quantity
 
 import lsst.pex.config as pexConfig
 import lsst.pipe.base as pipeBase
@@ -73,16 +74,18 @@ class CombineZernikesBaseTask(pipeBase.Task, metaclass=abc.ABCMeta):
             The function to use to calculate the average value.
             It should take a single argument which is an array
             of values to average. (default is `np.nanmean`)
-        useIdx : `list` of `int` or `None`, optional
+        useIdx : `list` of `int` or `numpy.ndarray` of `bool`, optional
             The indices of the rows to use when calculating
-            the average value. If None, all rows are used.
-            (default is None)
+            the average value, or a boolean mask over those rows.
+            If None, all rows are used. (default is None)
         """
-        if useIdx is None:
-            useIdx = list(range(len(zkTable[zkTable["label"] != "average"])))
-
-        avg = function(zkTable[zkTable["label"] != "average"][colName][useIdx])
-        zkTable[colName][zkTable["label"] == "average"] = avg
+        # Reduce over the column's bare values to avoid unnecessary copies and
+        # units juggling.
+        dataRows = zkTable["label"] != "average"
+        column = zkTable[colName]
+        values = np.asarray(column)[dataRows]
+        avg = function(values if useIdx is None else values[useIdx])
+        zkTable[colName][~dataRows] = avg * column.unit if isinstance(column, Quantity) else avg
 
     @abc.abstractmethod
     def _combineZernikes(self, zkTable: Table) -> None:

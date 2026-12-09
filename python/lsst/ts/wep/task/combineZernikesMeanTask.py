@@ -36,7 +36,8 @@ class CombineZernikesMeanTask(CombineZernikesBaseTask):
     def _combineZernikes(self, zkTable: Table) -> Table:
         # Use all donuts where used is True (no rejection
         # in this simple mean but will leave out previous rejections)
-        useIdx = np.where(zkTable[zkTable["label"] != "average"]["used"])[0]
+        # Slice column then mask for efficiency.
+        useIdx = np.where(zkTable["used"][zkTable["label"] != "average"])[0]
 
         # Calculate mean of every Zernike column
         zk_columns = (

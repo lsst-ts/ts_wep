@@ -99,8 +99,9 @@ class CombineZernikesSigmaClipTask(CombineZernikesBaseTask):
                 f"meta['{self.zkClipType}_columns'], which is empty for this table. "
                 "Set zkClipType to a family the table actually carries."
             )
-        subTable = zkTable[zkTable["label"] != "average"][columns]
-        zernikeArray = np.array([subTable[col] for col in columns]).T
+        # Slice column then mask for efficiency.
+        dataRows = zkTable["label"] != "average"
+        zernikeArray = np.array([zkTable[col][dataRows] for col in columns]).T
 
         # Perform conditional sigma clipping
         sigArray = conditionalSigmaClip(
@@ -120,9 +121,9 @@ class CombineZernikesSigmaClipTask(CombineZernikesBaseTask):
 
         # Identify which rows to use when calculating final mean
         keepIdx = ~np.array(binaryFlagArray, dtype=bool)
-        used = zkTable["used"][zkTable["label"] != "average"]
+        used = zkTable["used"][dataRows]
         used[keepIdx] = True
-        zkTable["used"][zkTable["label"] != "average"] = used
+        zkTable["used"][dataRows] = used
 
         self.log.info(f"MaxZernClip config: {self.maxZernClip}. MaxZernClip used: {effMaxZernClip}.")
         if effMaxZernClip < self.maxZernClip:
