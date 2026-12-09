@@ -59,6 +59,54 @@ _log = logging.getLogger(__name__)
 _VIEW_BINNING = 4
 
 
+def _wcs_quality_error(
+    fitted_wcs: SkyWcs,
+    camera_wcs: SkyWcs,
+    center: lsst.geom.Point2D,
+    max_scale_dev: float,
+    max_aniso_dev: float,
+) -> str:
+    """Check a refit WCS against the optics, returning why it was rejected.
+
+    Good WCS fits invariably reproduce the known pixel scale and pixel
+    anisotropy, so use those to check for bad fits.
+
+    Parameters
+    ----------
+    fitted_wcs : lsst.afw.geom.SkyWcs
+        The refit WCS to judge.
+    camera_wcs : lsst.afw.geom.SkyWcs
+        The detector's WCS before the refit.
+    center : lsst.geom.Point2D
+        Pixel position to linearize both WCSs at.
+    max_scale_dev : float
+        Largest fractional pixel-scale change accepted.
+    max_aniso_dev : float
+        Largest change in anisotropy accepted, where anisotropy is the ratio
+        of the CD matrix singular values and 1.0 is perfectly isotropic.
+
+    Returns
+    -------
+    str
+        Why the fit was rejected, or empty if it passed.
+    """
+
+    def scale_and_aniso(wcs: SkyWcs) -> tuple[float, float]:
+        cd = np.asarray(wcs.getCdMatrix(center))
+        sv = np.linalg.svd(cd, compute_uv=False)
+        return float(np.sqrt(abs(np.linalg.det(cd)))), float(sv[0] / sv[1])
+
+    scale, aniso = scale_and_aniso(fitted_wcs)
+    camera_scale, camera_aniso = scale_and_aniso(camera_wcs)
+    d_scale = abs(scale / camera_scale - 1.0)
+    d_aniso = abs(aniso - camera_aniso)
+    if not np.isfinite(d_scale) or d_scale > max_scale_dev:
+        return f"scale changed {d_scale:.2%} from camera WCS (max {max_scale_dev:.2%})"
+    if not np.isfinite(d_aniso) or d_aniso > max_aniso_dev:
+        return f"aniso changed {d_aniso:.3f} from camera WCS (max {max_aniso_dev:.3f})"
+    return ""
+
+
 def _build_afw_source_cat(detections: QTable, wcs: SkyWcs) -> afwTable.SourceCatalog:
     """Convert a detection QTable into a minimal afwTable.SourceCatalog
     suitable for AstrometryTask.run().
@@ -347,6 +395,9 @@ def _cutout_one_exposure(
         # branches below need a refcat anyway.
         wcs_err = "no reference catalog for this detector"
     else:
+        # `solve()` replaces the exposure's WCS, so the camera one the refit
+        # is judged against has to be held onto first.
+        camera_wcs = post_isr.getWcs()
         try:
             astrom_result = astrom_task.solve(
                 exposure=post_isr,
@@ -355,14 +406,9 @@ def _cutout_one_exposure(
                 # passed its likeness and matched-filter cuts where
                 # `BlitzDetectTask` returns every local maximum of its
                 # correlation map.
-                sourceCat=_build_afw_source_cat(diam_result.detections, post_isr.getWcs()),
+                sourceCat=_build_afw_source_cat(diam_result.detections, camera_wcs),
                 load_result=refcat_load_result,
             )
-            scatter_arcsec = astrom_result.scatterOnSky.asArcseconds()
-            if scatter_arcsec < max_fit_scatter:
-                wcs = post_isr.getWcs()
-            else:
-                wcs_err = f'scatter {scatter_arcsec:.2f}" >= {max_fit_scatter}"'
         except Exception as exc:
             wcs_err = f"astrometry solve failed: {type(exc).__name__}: {exc}"
             _log.warning(
@@ -374,6 +420,36 @@ def _cutout_one_exposure(
                 det_name,
                 wcs_err,
             )
+        else:
+            fitted_wcs = post_isr.getWcs()
+            scatter_arcsec = astrom_result.scatterOnSky.asArcseconds()
+            if scatter_arcsec >= max_fit_scatter:
+                wcs_err = f'scatter {scatter_arcsec:.2f}" >= {max_fit_scatter}"'
+            else:
+                wcs_err = _wcs_quality_error(
+                    fitted_wcs,
+                    camera_wcs,
+                    detector.getBBox().getCenter(),
+                    _COW_STORE.max_wcs_scale_dev,
+                    _COW_STORE.max_wcs_aniso_dev,
+                )
+            if not wcs_err:
+                wcs = fitted_wcs
+            else:
+                _log.warning(
+                    _colorize(
+                        "Rejected the WCS refit for %s; falling back to blitz detections: %s",
+                        _ANSI_BOLD,
+                        _ANSI_YELLOW,
+                    ),
+                    det_name,
+                    wcs_err,
+                )
+        # Nothing downstream reads the exposure's WCS today, but leave it the
+        # camera one rather than the rejected fit, or the None a failed
+        # `solve()` sets.
+        if wcs is None:
+            post_isr.setWcs(camera_wcs)
 
     # --- catalog selection ---
     t5 = time.perf_counter()
