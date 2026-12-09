@@ -569,6 +569,11 @@ class DonutBlitzCornerConfig(
         self.isr.doITLEdgeBleedMask = False
         self.isr.qa.saveStats = False
 
+        # Configured to support astrometric matching.  The diameter detection
+        # needs fewer, but including more only shifts the reported diameter
+        # ~0.4% in test data.
+        self.measureDiameter.nPeaks = 20
+
         self.astrometry.wcsFitter.retarget(FitAffineWcsTask)
         self.astrometry.doMagnitudeOutlierRejection = False
         self.astrometry.referenceSelector.doMagLimit = True
@@ -583,6 +588,13 @@ class DonutBlitzCornerConfig(
         self.astrometry.sourceSelector["science"].doCentroidErrorLimit = False
         self.astrometry.maxIter = 5
         self.astrometry.matcher.maxOffsetPix = 1000
+
+        # Every source in the trial pinwheel needs a reference counterpart
+        # simultaneously, and a sparse field offers few enough donuts that six
+        # at once is often unavailable. Four is a weaker pattern, so it leans
+        # on subsequent quality control to reject the chance coincidences it
+        # admits.
+        self.astrometry.matcher.numPointsForShape = 4
 
         # Cap the references handed to the pattern matcher.  Essential for
         # keeping the cost to refit the WCS near the galactic bulge.

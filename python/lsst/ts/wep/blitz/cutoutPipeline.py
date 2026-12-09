@@ -59,15 +59,15 @@ _log = logging.getLogger(__name__)
 _VIEW_BINNING = 4
 
 
-def _build_afw_source_cat(blitz_detections: QTable, wcs: SkyWcs) -> afwTable.SourceCatalog:
-    """Convert blitz-detect QTable into a minimal afwTable.SourceCatalog
+def _build_afw_source_cat(detections: QTable, wcs: SkyWcs) -> afwTable.SourceCatalog:
+    """Convert a detection QTable into a minimal afwTable.SourceCatalog
     suitable for AstrometryTask.run().
 
     Parameters
     ----------
-    blitz_detections : QTable
-        Blitz detections with ``centroid_x`` and ``centroid_y`` columns,
-        one row per detected donut.
+    detections : QTable
+        Detections with ``centroid_x`` and ``centroid_y`` columns, one row per
+        detected donut.
     wcs : lsst.afw.geom.SkyWcs
         The exposure WCS, used to assign each centroid a sky position.
 
@@ -91,8 +91,8 @@ def _build_afw_source_cat(blitz_detections: QTable, wcs: SkyWcs) -> afwTable.Sou
     # finished catalog contiguous -- AstrometryTask requires that. Without it,
     # addNew() spills into further blocks past ~100 records and the catalog
     # would need an explicit copy(deep=True) to compact it.
-    source_cat.reserve(len(blitz_detections))
-    for i, row in enumerate(blitz_detections):
+    source_cat.reserve(len(detections))
+    for i, row in enumerate(detections):
         x, y = row["centroid_x"], row["centroid_y"]
         sky = wcs.pixelToSky(x, y)
         src = source_cat.addNew()
@@ -309,7 +309,8 @@ def _cutout_one_exposure(
     # --- detect diameter ---
     t2 = time.perf_counter()
     diam_task = _COW_STORE.diam_task
-    donut_diameter = diam_task.run(post_isr).diameter
+    diam_result = diam_task.run(post_isr)
+    donut_diameter = diam_result.diameter
     donut_radius = _resolve_donut_radius(donut_diameter / 2 if donut_diameter is not None else None)
 
     # --- blitz detection ---
@@ -349,7 +350,12 @@ def _cutout_one_exposure(
         try:
             astrom_result = astrom_task.solve(
                 exposure=post_isr,
-                sourceCat=_build_afw_source_cat(blitz_detections, post_isr.getWcs()),
+                # The diameter task's peaks rather than the blitz detections:
+                # the matcher needs a pure source list, and these have already
+                # passed its likeness and matched-filter cuts where
+                # `BlitzDetectTask` returns every local maximum of its
+                # correlation map.
+                sourceCat=_build_afw_source_cat(diam_result.detections, post_isr.getWcs()),
                 load_result=refcat_load_result,
             )
             scatter_arcsec = astrom_result.scatterOnSky.asArcseconds()
