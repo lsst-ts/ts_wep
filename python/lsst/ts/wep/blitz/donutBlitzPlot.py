@@ -1739,6 +1739,13 @@ class DonutBlitzPlotConfig(
     )
 
 
+# The three plot connections, in the order `putPlots` writes them. Shared with
+# `DonutBlitzCornerTask`, whose output sink drains these refs once they have
+# been written, so the two modules cannot disagree about which attributes the
+# plot datasets live on.
+_PLOT_OUTPUT_NAMES = ("donutDiagPlot", "wfDiagPlot", "selectionDiagPlot")
+
+
 # Butler dataset -> RubinTV plot name. The names are deliberately the ones
 # donut_viz' non-blitz tasks already upload under: blitz is an alternative
 # pipeline producing the same views, and RubinTV should show one stable entry
@@ -1897,7 +1904,7 @@ class DonutBlitzPlotTask(pipeBase.PipelineTask):
         plots : lsst.pipe.base.Struct
             As returned by `run`.
         """
-        for name in ("donutDiagPlot", "wfDiagPlot", "selectionDiagPlot"):
+        for name in _PLOT_OUTPUT_NAMES:
             figure = getattr(plots, name, None)
             ref = getattr(outputRefs, name, None)
             if figure is None or ref is None:
@@ -2493,6 +2500,7 @@ class DonutBlitzPlotTask(pipeBase.PipelineTask):
         butler_times = {key: value.to_value(u.s) for key, value in meta["butler_times"].items()}
         cutout_elapsed = _meta_value(meta, "cutout_elapsed", u.s)
         danish_elapsed = _meta_value(meta, "danish_elapsed", u.s)
+        run_elapsed = _meta_value(meta, "run_elapsed", u.s)
         wf_mode = meta["wf_mode"]
 
         plottable, unfitted = _wf_groups_from_catalog(catalog)
@@ -2577,7 +2585,6 @@ class DonutBlitzPlotTask(pipeBase.PipelineTask):
                     )
                     self._drawWfRowHalf(fig, inner, row_idx, col_start, half)
 
-        proc_total = refcat_elapsed + cutout_elapsed + danish_elapsed
         bt = butler_times or {}
         butler_line = (
             "  ".join(f"{k}={v:.2f}s" for k, v in bt.items() if v > 0.0) or f"total={butler_elapsed:.2f}s"
@@ -2586,7 +2593,7 @@ class DonutBlitzPlotTask(pipeBase.PipelineTask):
             f"WF fits  visit={visit_id}  mode={wf_mode}\n"
             f"butler.get:  {butler_line}\n"
             f"refcat={refcat_elapsed:.2f}s  cutout={cutout_elapsed:.2f}s  "
-            f"danish={danish_elapsed:.2f}s  proc_total={proc_total:.2f}s",
+            f"danish={danish_elapsed:.2f}s  total_compute={run_elapsed:.2f}s",
             fontsize=7,
         )
         return fig

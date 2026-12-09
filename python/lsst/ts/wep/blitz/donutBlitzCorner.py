@@ -28,7 +28,7 @@ __all__ = [
 ]
 
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -68,7 +68,11 @@ from .catalogBuilder import (
 from .cutDonutStamps import CutDonutStampsTask
 from .cutoutPipeline import _cutout_corner_detector
 from .dataStructures import CutoutResult, WfGroupResult
-from .donutBlitzPlot import DonutBlitzPlotOutputConnections, DonutBlitzPlotTask
+from .donutBlitzPlot import (
+    _PLOT_OUTPUT_NAMES,
+    DonutBlitzPlotOutputConnections,
+    DonutBlitzPlotTask,
+)
 from .forkPool import _dump_stacks_on_hang, _fork_map
 from .lsstCam import _LSSTCAM
 from .measureDonutCandidates import MeasureDonutCandidatesTask
@@ -159,6 +163,32 @@ _BUTLER_INPUTS = (
 # `PrerequisiteInput` dimensioned on htm7 shards rather than on detector and so
 # carrying no per-detector refs to filter.
 _PER_DETECTOR_INPUTS = tuple(name for name in _BUTLER_INPUTS if name not in ("raws", "refCat"))
+
+# Every output the sink can write.  The names double as the field
+# names on the Struct `run` returns and, for all but `plots`, the `outputRefs`
+# attributes; `plots` covers three connections because `putPlots` writes them.
+_SINK_OUTPUTS = (
+    "zernikes",
+    "cornerResults",
+    "detectorImages",
+    "selectionOverlays",
+    "plots",
+)
+
+# Timing keys for the post-fit stages, in the order they run.  Build and put
+# are separate keys so the log shows the Zernike put no longer waiting on
+# anybody else's build.  Every entry is a duration so the summary line's total
+# is their sum.
+_OUTPUT_STAGE_KEYS = (
+    "cat_build",
+    "zk_build",
+    "zk_put",
+    "cat_put",
+    "sel_build",
+    "sel_put",
+    "plot_build",
+    "plot_put",
+)
 
 
 @dataclass(frozen=True)
@@ -662,8 +692,15 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
 
         Narrows the per-detector calibration refs to the detectors the raws
         actually cover, fetches each input dataset type separately so the
-        I/O can be timed per type, then calls `run` and persists whichever
-        outputs the config enables.
+        I/O can be timed per type, then calls `run`.
+
+        `run` is handed an output sink (see `_makeOutputSink`) and writes each
+        dataset itself the moment it exists, so the Zernikes the AOS closed
+        loop waits on are persisted before the diagnostic stages run rather
+        than after them.  The loop at the end replays every output name
+        through that same sink: the sink is idempotent, so the replay is a
+        no-op for everything `run` already wrote and is what persists the
+        outputs of a `run` that was given no sink.
 
         Parameters
         ----------
@@ -712,6 +749,7 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
         quantumDataId = butlerQC.quantum.dataId
         if quantumDataId is None:
             raise RuntimeError("Quantum has no dataId.")
+        put = self._makeOutputSink(butlerQC, outputRefs)
         t_run0 = time.perf_counter()
         outputs = self.run(
             raws=fetched["raws"],
@@ -726,33 +764,72 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             num_cores=butlerQC.resources.num_cores,
             exposure_group=_exposure_group(inputRefs.raws),
             instrument=str(quantumDataId["instrument"]),
+            put=put,
         )
         self.log.info("run() execution: %.3fs", time.perf_counter() - t_run0)
-        butlerQC.put(outputs.cornerResults, outputRefs.cornerResults)
 
-        if self.config.doSelectionOutput:
-            butlerQC.put(outputs.detectorImages, outputRefs.detectorImages)
-            butlerQC.put(outputs.selectionOverlays, outputRefs.selectionOverlays)
+        for name in _SINK_OUTPUTS:
+            put(name, getattr(outputs, name, None))
 
-        if self.config.savePlots:
-            # Written through the subtask that drew them, so a figure lands in
-            # the butler identically whether it was built here or standalone.
-            self.plot.putPlots(butlerQC, outputRefs, outputs.plots)
+    def _makeOutputSink(
+        self,
+        butlerQC: QuantumContext,
+        outputRefs: OutputQuantizedConnection,
+    ) -> Callable[[str, Any], None]:
+        """Build the callback `run` uses to persist outputs as they finish.
 
-        if self.config.doZernikesOutput:
-            # A ref is predicted for every corner detector the query
-            # covers, but only the extra-focal ones are keys here: the
-            # intra-focal refs and any corner that contributed no fits
-            # are deliberately left unwritten.
-            refs = {ref.dataId["detector"]: ref for ref in outputRefs.zernikes}
-            for det_id, table in outputs.zernikes.items():
-                ref = refs.get(det_id)
-                if ref is None:
-                    self.log.warning(
-                        "No predicted output ref for zernikes on detector %d; not written.", det_id
-                    )
-                    continue
-                butlerQC.put(table, ref)
+        Each name is deleted off ``outputRefs`` once written, to avoid
+        duplicate writes.  A missing attribute makes the sink a no-op, which
+        is what lets `runQuantum` replay every name after `run` returns.
+
+        Parameters
+        ----------
+        butlerQC : lsst.pipe.base.QuantumContext
+            The quantum context to write through.
+        outputRefs : lsst.pipe.base.OutputQuantizedConnection
+            This quantum's output refs.  Mutated as outputs drain.
+
+        Returns
+        -------
+        callable
+            ``put(name, value)``, with ``name`` one of `_SINK_OUTPUTS`.
+        """
+
+        def put(name: str, value: Any) -> None:
+            if value is None:
+                return
+            if name == "plots":
+                # The plot subtask owns its three connections and does its own
+                # absent-ref guarding, so delegate the writes.
+                try:
+                    self.plot.putPlots(butlerQC, outputRefs, value)
+                finally:
+                    for plotName in _PLOT_OUTPUT_NAMES:
+                        if hasattr(outputRefs, plotName):
+                            delattr(outputRefs, plotName)
+                return
+            refs = getattr(outputRefs, name, None)
+            if refs is None:
+                return
+            if name == "zernikes":
+                # A ref is predicted for every corner detector the query
+                # covers, but only the extra-focal ones are keys here: the
+                # intra-focal refs and any corner that contributed no fits
+                # are deliberately left unwritten.
+                refsByDet = {ref.dataId["detector"]: ref for ref in refs}
+                for det_id, table in value.items():
+                    ref = refsByDet.get(det_id)
+                    if ref is None:
+                        self.log.warning(
+                            "No predicted output ref for zernikes on detector %d; not written.", det_id
+                        )
+                        continue
+                    butlerQC.put(table, ref)
+            else:
+                butlerQC.put(value, refs)
+            delattr(outputRefs, name)
+
+        return put
 
     @timeMethod
     def run(
@@ -769,6 +846,7 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
         num_cores: int = 1,
         exposure_group: str = "",
         instrument: str = "",
+        put: Callable[[str, Any], None] | None = None,
     ) -> pipeBase.Struct:
         """Run ISR, WCS refit, catalog selection, and stamp cutting on the
         corner raws that are present, in parallel. The cutouts run in one
@@ -810,6 +888,13 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             Butler ``instrument`` dimension, for output meta.  Taken from the
             dataId rather than ``visit_info.instrumentLabel`` because the
             dimension is authoritative where the header field can be blank.
+        put : callable, optional
+            Sink that persists one finished output, called as
+            ``put(name, value)`` with ``name`` one of `_SINK_OUTPUTS`.
+            `runQuantum` supplies it so the Zernikes the AOS closed loop waits
+            on can reach the butler before the diagnostic stages run at all.
+            None -- the default -- writes nothing and leaves every output to
+            the returned Struct.
 
         Returns
         -------
@@ -818,8 +903,12 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             ``wfResults`` (per-group fit results), ``cornerResults`` (the
             per-donut catalog), ``zernikes`` (per-corner tables, empty
             unless ``doZernikesOutput``), ``detectorImages`` and
-            ``selectionOverlays`` (focal-plane plot inputs), and ``plots``
-            (the diagnostic figures, None unless ``savePlots``).
+            ``selectionOverlays`` (focal-plane plot inputs, None unless
+            ``savePlots`` or ``doSelectionOutput`` gives something a reason to
+            build them), and ``plots`` (the diagnostic figures, None unless
+            ``savePlots``, and also None if the plot stage failed and was
+            swallowed).  Every field is returned whether or not ``put``
+            already persisted it.
         """
         self.log.info(
             _colorize(
@@ -878,23 +967,32 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
         wf_results = self._runWfPool(groups, num_cores)
         danish_elapsed = time.perf_counter() - t_stage0
 
-        t_plot0 = time.perf_counter()
-        run_elapsed = t_plot0 - t_run0
+        # The fit-end marker: everything the output stages report is measured
+        # from here, so "+N.NNNs after the fit" means one thing throughout.
+        t_post0 = time.perf_counter()
+        run_elapsed = t_post0 - t_run0
+        # `total_compute` is the span inside `run()` up to the end of the fit:
+        # the three parts, plus the small unkeyed work between them.  Butler
+        # I/O is reported alongside rather than inside it, because the reads
+        # happen in `runQuantum` before `run()` is ever called -- naming it
+        # `total` invited exactly the arithmetic it does not satisfy.
         self.log.info(
             _colorize(
-                "Timing summary: butler=%.3fs  refcat=%.3fs  cutout=%.3fs  danish=%.3fs  total=%.3fs",
+                "Timing summary: refcat=%.3fs  cutout=%.3fs  danish=%.3fs  "
+                "total_compute=%.3fs  butler=%.3fs (before run)",
                 _ANSI_BOLD,
                 _ANSI_CYAN,
                 enabled=self._colorLogEnabled,
             ),
-            butler_elapsed,
             refcat_elapsed,
             cutout_elapsed,
             danish_elapsed,
             run_elapsed,
+            butler_elapsed,
         )
         visit_id = next(iter(raws)).getInfo().getVisitInfo().id
 
+        t_stage0 = time.perf_counter()
         catalog = _build_donut_catalog(
             results=results,
             wf_results=wf_results,
@@ -923,22 +1021,124 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             visit_info=visit_info,
             instrument=instrument,
         )
+        catalog_elapsed = time.perf_counter() - t_stage0
 
-        # Always built, whatever `doSelectionOutput` says: the plot below reads
-        # them straight from memory, so the config governs only whether they
-        # are also persisted for a later standalone replot.
-        detector_images = _build_detector_image_table(results, visit_id, instrument)
-        selection_overlays = _build_overlay_table(results, visit_id, instrument)
+        emitted = self._emitOutputs(
+            catalog=catalog,
+            results=results,
+            visit_id=visit_id,
+            instrument=instrument,
+            mode=mode,
+            visit_info=visit_info,
+            t_post0=t_post0,
+            catalog_elapsed=catalog_elapsed,
+            put=put,
+        )
 
-        plots = None
-        if self.config.savePlots:
-            plots = self.plot.run(catalog, detector_images, selection_overlays)
-            self.log.info("Diagnostic plot: %.3fs", time.perf_counter() - t_plot0)
+        return pipeBase.Struct(
+            donuts=donuts,
+            wfResults=wf_results,
+            cornerResults=emitted.cornerResults,
+            zernikes=emitted.zernikes,
+            detectorImages=emitted.detectorImages,
+            selectionOverlays=emitted.selectionOverlays,
+            plots=emitted.plots,
+        )
+
+    def _emitOutputs(
+        self,
+        catalog: Any,
+        results: list,
+        visit_id: int,
+        instrument: str,
+        mode: str,
+        visit_info: Any,
+        t_post0: float,
+        catalog_elapsed: float | None = None,
+        put: Callable[[str, Any], None] | None = None,
+    ) -> pipeBase.Struct:
+        """Build and persist the post-fit outputs, closed loop first.
+
+        Zernikes are what the AOS closed loop waits on, so they are built and
+        handed to the sink before anything else, and every later stage adds
+        latency only to datasets nobody blocks on.
+
+        Parameters
+        ----------
+        catalog : astropy.table.QTable
+            The finished per-donut catalog from `_build_donut_catalog`.
+        results : list of lsst.ts.wep.blitz.dataStructures.CutoutResult
+            Per-detector cutout results, read for the selection tables.
+        visit_id : int
+            Visit of the corner exposure, for the output meta.
+        instrument : str
+            Butler ``instrument`` dimension, for the output meta.
+        mode : str
+            ``wfEstimationMode``, passed through to the Zernike tables.
+        visit_info : lsst.afw.image.VisitInfo
+            Observation record for the Zernike table headers.
+        t_post0 : float
+            `time.perf_counter` at the end of the fit, so the latency each log
+            line reports is measured from the moment the Zernikes became
+            computable.
+        catalog_elapsed : float, optional
+            How long ``catalog`` took to build.  Measured by the caller
+            because the build happens there, and reported here as
+            ``cat_build`` so the breakdown covers the whole span since the
+            fit rather than silently omitting it.
+        put : callable, optional
+            Output sink; see `run`.  None builds everything and persists
+            nothing.
+
+        Returns
+        -------
+        lsst.pipe.base.Struct
+            Fields ``cornerResults``, ``zernikes``, ``detectorImages``,
+            ``selectionOverlays`` and ``plots`` as `run` documents them, plus
+            ``stageTimes``, the `_OUTPUT_STAGE_KEYS`-keyed timing breakdown.
+            Every value is a duration.  A stage that did not run is absent
+            rather than recorded as zero, since it took no time only in the
+            sense that it never happened.
+        """
+        stage_times: dict[str, float] = {}
+        if catalog_elapsed is not None:
+            stage_times["cat_build"] = catalog_elapsed
+
+        def emit(name: str, value: Any, key: str) -> None:
+            """Hand one finished output to the sink, timing the write.
+
+            Parameters
+            ----------
+            name : str
+                Connection name to write, one of `_SINK_OUTPUTS`.
+            value : object
+                The object to persist.  A None value, or a ref the config
+                deleted, is the sink's business rather than this function's.
+            key : str
+                `_OUTPUT_STAGE_KEYS` entry to accumulate the write time into.
+                ``detectorImages`` and ``selectionOverlays`` deliberately
+                share ``sel_put`` -- the cost of persisting the pair is what
+                is worth knowing -- so times accumulate rather than
+                overwrite.  The log line below still reports each separately.
+            """
+            if put is None:
+                return
+            t0 = time.perf_counter()
+            put(name, value)
+            elapsed = time.perf_counter() - t0
+            stage_times[key] = stage_times.get(key, 0.0) + elapsed
+            self.log.info(
+                "Wrote %s in %.3fs, +%.3fs after the fit",
+                name,
+                elapsed,
+                time.perf_counter() - t_post0,
+            )
 
         # Built from the finished catalog rather than from wf_results, so the
         # two outputs cannot disagree about what was fit.
-        zernikes = {}
+        zernikes: dict = {}
         if self.config.doZernikesOutput:
+            t_stage0 = time.perf_counter()
             zernikes = build_zernikes_tables(
                 catalog,
                 noll_indices=self.wavefrontFit.config.nollIndices,
@@ -951,15 +1151,68 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
                 blur_clip_min_rows=self.config.blurClipMinRows,
                 log=self.log,
             )
+            stage_times["zk_build"] = time.perf_counter() - t_stage0
+            # Emitted inside the guard: with the output off the connection is
+            # deleted, so emitting would log a write the sink had quietly
+            # dropped.
+            emit("zernikes", zernikes, "zk_put")
+
+        # Second because nothing waits on it, not because of what it costs to
+        # write.  `cornerResults` is the possible future mtaos target, and if
+        # that happens it is the one that should go first.
+        corner_results = Table(catalog)
+        emit("cornerResults", corner_results, "cat_put")
+
+        # Built only when something consumes them: the plot reads them
+        # straight from memory, and `doSelectionOutput` persists them for a
+        # later standalone replot.
+        detector_images = None
+        selection_overlays = None
+        if self.config.savePlots or self.config.doSelectionOutput:
+            t_stage0 = time.perf_counter()
+            detector_images = Table(_build_detector_image_table(results, visit_id, instrument))
+            selection_overlays = Table(_build_overlay_table(results, visit_id, instrument))
+            stage_times["sel_build"] = time.perf_counter() - t_stage0
+            # Built for the plot either way, but only persisted -- and so only
+            # emitted -- when asked for.  `sel_build` without `sel_put` is the
+            # normal `savePlots`-only case, not a dropped write.
+            if self.config.doSelectionOutput:
+                emit("detectorImages", detector_images, "sel_put")
+                emit("selectionOverlays", selection_overlays, "sel_put")
+
+        plots = None
+        if self.config.savePlots:
+            t_plot0 = time.perf_counter()
+            try:
+                plots = self.plot.run(catalog, detector_images, selection_overlays)
+                stage_times["plot_build"] = time.perf_counter() - t_plot0
+                self.log.info("Diagnostic plot: %.3fs", stage_times["plot_build"])
+                emit("plots", plots, "plot_put")
+            except Exception:
+                # A broken figure must not fail the quantum.
+                self.log.warning(
+                    "Diagnostic plot stage failed; the outputs written above stand.",
+                    exc_info=True,
+                )
+
+        self.log.info(
+            _colorize(
+                "Output timing: %s total=%.3fs",
+                _ANSI_BOLD,
+                _ANSI_CYAN,
+                enabled=self._colorLogEnabled,
+            ),
+            " ".join(f"{key}={stage_times[key]:.3f}s" for key in _OUTPUT_STAGE_KEYS if key in stage_times),
+            sum(stage_times.values()),
+        )
 
         return pipeBase.Struct(
-            donuts=donuts,
-            wfResults=wf_results,
-            cornerResults=Table(catalog),
+            cornerResults=corner_results,
             zernikes=zernikes,
-            detectorImages=Table(detector_images),
-            selectionOverlays=Table(selection_overlays),
+            detectorImages=detector_images,
+            selectionOverlays=selection_overlays,
             plots=plots,
+            stageTimes=stage_times,
         )
 
     def _indexInputs(
