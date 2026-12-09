@@ -1,1 +1,2 @@
 Write the corner-mode Zernikes before drawing the diagnostic plots, so the AOS closed loop no longer waits for the plots.
+Speed up building the Zernike tables, partly in the shared combine tasks, so CalcZernikesTask benefits too.

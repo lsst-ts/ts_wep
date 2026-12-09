@@ -75,6 +75,24 @@ from .utils import (
 # matches on the prefix.
 _LABEL_PREFIX = CORNER_WF_MODE_LABEL_PREFIX
 
+# The catalog columns the tables are built from.
+_CATALOG_COLUMNS = (
+    "band",
+    "group_id",
+    "group_fwhm",
+    "group_fit_success",
+    "det_name",
+    "det_id",
+    "donut_id",
+    "thx_ccs",
+    "thy_ccs",
+    "x_det",
+    "y_det",
+    "photo_mag",
+    "snr",
+    "zk_deviation_ccs",
+)
+
 # The two sides of focus, as the column-name prefixes the schema uses.
 _SIDES = ("intra", "extra")
 
@@ -410,7 +428,12 @@ def build_zernikes_tables(
     noll_indices = [int(j) for j in noll_indices]
     prefix = _LABEL_PREFIX[wf_mode]
     deviation_columns = [f"Z{j}_deviation" for j in noll_indices]
-    band = str(catalog["band"][0]) if len(catalog) > 0 else ""
+
+    if len(catalog) == 0:
+        return {}
+    # Selecting rows copies every column, and the catalog's images are large.
+    catalog = catalog[list(_CATALOG_COLUMNS)]
+    band = str(catalog["band"][0])
 
     tables: dict[int, QTable] = {}
     for corner, groups in _groups_by_corner(catalog).items():
