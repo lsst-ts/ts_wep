@@ -47,6 +47,7 @@ from __future__ import annotations
 __all__ = ["build_zernikes_tables"]
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import astropy.units as u
@@ -82,7 +83,7 @@ _SIDES = ("intra", "extra")
 # Quantities: a QTable cannot unit-check a structured dtype, so passing
 # one warns ("Units from inserted quantities will be ignored") even
 # though the value lands correctly. The unit comes from the column
-# definition in `_init_table`, so the values must already be in degrees
+# definition in `_build_table`, so the values must already be in degrees
 # (field) and pixels (centroid). Scalar Quantity columns are different --
 # those *are* converted on insert, so the Zernikes below are handed
 # `* u.nm` and would be converted if given µm.
@@ -112,7 +113,68 @@ def _empty_side_values() -> dict:
     }
 
 
-def _side_values(rows: QTable) -> dict:
+@dataclass(frozen=True)
+class _CatalogArrays:
+    """The catalog columns this module reads, as bare numpy arrays.
+
+    Extracted once per call rather than reached through the table, because
+    every astropy table or column access re-wraps values in a Quantity and
+    re-reads the column's unit, and this module touches the same dozen
+    columns once per fit group.  Units are stripped at extraction, to the
+    unit each consumer wanted anyway.
+
+    Attributes
+    ----------
+    det_name, det_id : numpy.ndarray
+        Per-row detector name and id.
+    zk_deviation_micron : numpy.ndarray
+        Per-row deviation Zernikes, ``(n_rows, n_terms)`` in microns.
+    group_fwhm_arcsec, group_fit_success : numpy.ndarray
+        Per-row replicated group fit summary.
+    thx_deg, thy_deg, x_pix, y_pix, mag, snr, donut_id : numpy.ndarray
+        Per-row donut properties the side columns report.
+    """
+
+    det_name: np.ndarray
+    det_id: np.ndarray
+    zk_deviation_micron: np.ndarray
+    group_fwhm_arcsec: np.ndarray
+    group_fit_success: np.ndarray
+    thx_deg: np.ndarray
+    thy_deg: np.ndarray
+    x_pix: np.ndarray
+    y_pix: np.ndarray
+    mag: np.ndarray
+    snr: np.ndarray
+    donut_id: np.ndarray
+
+    @classmethod
+    def from_catalog(cls, catalog: QTable) -> _CatalogArrays:
+        """Extract the read columns from ``catalog`` in their target units."""
+
+        def value(name: str, unit: u.UnitBase) -> np.ndarray:
+            col = catalog[name]
+            # Plain columns reach here when the catalog has been round-tripped
+            # through a storage class that drops units, so tolerate both.
+            return np.asarray(col.to_value(unit) if hasattr(col, "to_value") else col, dtype=float)
+
+        return cls(
+            det_name=np.asarray(catalog["det_name"], dtype=str),
+            det_id=np.asarray(catalog["det_id"], dtype=int),
+            zk_deviation_micron=value("zk_deviation_ccs", u.micron),
+            group_fwhm_arcsec=value("group_fwhm", u.arcsec),
+            group_fit_success=np.asarray(catalog["group_fit_success"], dtype=bool),
+            thx_deg=value("thx_ccs", u.deg),
+            thy_deg=value("thy_ccs", u.deg),
+            x_pix=value("x_det", u.pix),
+            y_pix=value("y_det", u.pix),
+            mag=value("photo_mag", u.mag),
+            snr=np.asarray(catalog["snr"], dtype=float),
+            donut_id=np.asarray(catalog["donut_id"], dtype=str),
+        )
+
+
+def _side_values(arrays: _CatalogArrays, indices: np.ndarray) -> dict:
     """Column values describing one side of focus of one fit group.
 
     Populated only when the side has exactly one donut; zero or several both
@@ -122,91 +184,84 @@ def _side_values(rows: QTable) -> dict:
 
     Parameters
     ----------
-    rows : `astropy.table.QTable`
-        The catalog rows for one side of focus of one fit group.
+    arrays : `_CatalogArrays`
+        The catalog columns, as extracted once by the caller.
+    indices : `numpy.ndarray`
+        Catalog row indices for one side of focus of one fit group.
 
     Returns
     -------
     `dict`
         Column values for the side: ``field`` and ``centroid`` structured
-        (x, y) entries, ``mag``, ``sn``, and ``donut_id``.  When ``rows``
-        does not contain exactly one donut, the result of
-        `_empty_side_values` is returned instead.
+        (x, y) entries, ``mag``, ``sn``, and ``donut_id``.  When ``indices``
+        does not name exactly one donut, the result of `_empty_side_values`
+        is returned instead.
     """
-    if len(rows) != 1:
+    if len(indices) != 1:
         return _empty_side_values()
 
-    row = rows[0]
+    i = int(indices[0])
     # The schema's field angles are DVCS, which is CCS with x and y swapped
     # (sitcomtn-003); blitz stores CCS. `DonutStamp.calcFieldXY` is the
     # non-blitz source of these and returns DVCS, as confirmed by
     # CalcZernikesTask unpacking it into (ccs_y, ccs_x).
-    thx_ccs = row["thx_ccs"].to_value(u.deg)
-    thy_ccs = row["thy_ccs"].to_value(u.deg)
     return {
-        "field": np.array((thy_ccs, thx_ccs), dtype=pos2f_dtype),
-        "centroid": np.array(
-            (row["x_det"].to_value(u.pix), row["y_det"].to_value(u.pix)),
-            dtype=pos2f_dtype,
-        ),
-        "mag": float(row["photo_mag"].to_value(u.mag)),
-        "sn": float(row["snr"]),
-        "donut_id": str(row["donut_id"]),
+        "field": np.array((arrays.thy_deg[i], arrays.thx_deg[i]), dtype=pos2f_dtype),
+        "centroid": np.array((arrays.x_pix[i], arrays.y_pix[i]), dtype=pos2f_dtype),
+        "mag": float(arrays.mag[i]),
+        "sn": float(arrays.snr[i]),
+        "donut_id": str(arrays.donut_id[i]),
     }
 
 
-def _init_table(noll_indices: Sequence[int]) -> QTable:
-    """An empty table of the output schema, with its leading average row.
+def _build_table(noll_indices: Sequence[int], rows: Sequence[dict]) -> QTable:
+    """The output table: the leading average row, then one row per fit group.
 
-    Follows `CalcZernikesTask.initZkTable`, minus the columns this output does
-    not carry.  The ``average`` row comes first and is all-NaN until a combine
-    task fills it; exactly one leading average row is required, since
-    `blurClipZkTable` indexes the per-row fwhm list with ``useIdx - 1`` and the
-    fit-failure NaN-out uses ``failIdx + 1``.
+    Built from whole column arrays in one construction rather than by
+    `astropy.table.Table.add_row` per group, which reallocates every column
+    on each call.  The leading all-NaN ``average`` row is required:
+    `blurClipZkTable` indexes the per-row fwhm list with ``useIdx - 1`` and
+    the fit-failure NaN-out uses ``failIdx + 1``.
 
     Parameters
     ----------
     noll_indices : sequence of `int`
         The Noll indices that were fitted, one ``Z{j}_deviation`` column
-        added per index.
+        per index.
+    rows : sequence of `dict`
+        One dict per fit group, keyed by column name.  Deviation values are
+        bare floats in nm; the units are applied here.
 
     Returns
     -------
     `astropy.table.QTable`
-        An empty table of the output schema whose only row is the leading
-        all-NaN ``average`` row.
+        The assembled table, average row first.
     """
-    dtype: list[tuple] = [("label", "<U12"), ("used", np.bool_)]
-    # Add the position based structured (x, y) columns first
-    # These need their units added specially once the table
-    # is created, because QTable does not unit-check structured dtypes
+    average = {"label": "average", "used": True}
     for side in _SIDES:
-        dtype.append((f"{side}_field", pos2f_dtype))
-        dtype.append((f"{side}_centroid", pos2f_dtype))
-    # Then the scalar columns
-    for side in _SIDES:
-        dtype.append((f"{side}_mag", "<f4"))
-        dtype.append((f"{side}_sn", "<f4"))
-        dtype.append((f"{side}_donut_id", "<U21"))
-    for j in noll_indices:
-        dtype.append((f"Z{j}_deviation", "<f4"))
+        average.update({f"{side}_{key}": value for key, value in _empty_side_values().items()})
+    for col in (f"Z{j}_deviation" for j in noll_indices):
+        average[col] = np.nan
+    all_rows = [average, *rows]
 
-    table = QTable(dtype=dtype)
+    table = QTable()
+    table["label"] = np.array([r["label"] for r in all_rows], dtype="<U12")
+    table["used"] = np.array([r["used"] for r in all_rows], dtype=np.bool_)
+    # Structured (x, y) columns are built before the scalars to match the
+    # historical column order, and get their units assigned after the fact
+    # because QTable does not unit-check structured dtypes.
     for side in _SIDES:
-        table[f"{side}_field"].unit = u.deg
-        table[f"{side}_centroid"].unit = u.pixel
+        for key, unit in (("field", u.deg), ("centroid", u.pixel)):
+            name = f"{side}_{key}"
+            table[name] = np.array([r[name] for r in all_rows], dtype=pos2f_dtype)
+            table[name].unit = unit
+    for side in _SIDES:
+        table[f"{side}_mag"] = np.array([r[f"{side}_mag"] for r in all_rows], dtype="<f4")
+        table[f"{side}_sn"] = np.array([r[f"{side}_sn"] for r in all_rows], dtype="<f4")
+        table[f"{side}_donut_id"] = np.array([r[f"{side}_donut_id"] for r in all_rows], dtype="<U21")
     for j in noll_indices:
-        table[f"Z{j}_deviation"].unit = u.nm
-
-    empty = {side: _empty_side_values() for side in _SIDES}
-    table.add_row(
-        {
-            "label": "average",
-            "used": True,
-            **{f"Z{j}_deviation": np.nan * u.nm for j in noll_indices},
-            **{f"{side}_{key}": value for side in _SIDES for key, value in empty[side].items()},
-        }
-    )
+        name = f"Z{j}_deviation"
+        table[name] = np.array([r[name] for r in all_rows], dtype="<f4") * u.nm
     return table
 
 
@@ -282,7 +337,7 @@ def _table_metadata(
     return meta
 
 
-def _groups_by_corner(catalog: QTable) -> dict[str, dict[str, QTable]]:
+def _groups_by_corner(catalog: QTable) -> dict[str, dict[str, np.ndarray]]:
     """Fit groups from the catalog, bucketed by corner.
 
     One entry per ``group_id``, so a joint fit spanning N donuts appears
@@ -296,6 +351,12 @@ def _groups_by_corner(catalog: QTable) -> dict[str, dict[str, QTable]]:
     ``full_detector`` work: its groups span a single detector rather than
     a corner pair.
 
+    Groups are returned as row *indices* rather than table slices.  Slicing
+    an astropy table rebuilds every column and deep-copies each one's unit
+    and metadata, which on the per-donut catalog means ~64 columns -- the
+    stamp and model images among them -- per group.  Indices leave the
+    caller free to touch only the dozen columns it reads.
+
     Parameters
     ----------
     catalog : `astropy.table.QTable`
@@ -303,32 +364,40 @@ def _groups_by_corner(catalog: QTable) -> dict[str, dict[str, QTable]]:
 
     Returns
     -------
-    `dict` [`str`, `dict` [`str`, `astropy.table.QTable`]]
-        One entry per corner, each mapping ``group_id`` to the catalog
-        rows for that fit group.  Corners with no groups map to an empty
-        dict.
+    `dict` [`str`, `dict` [`str`, `numpy.ndarray`]]
+        One entry per corner, each mapping ``group_id`` to the catalog row
+        indices for that fit group.  Corners with no groups map to an
+        empty dict.
     """
-    by_corner: dict[str, dict[str, QTable]] = {corner: {} for corner in CORNER_PAIRS}
+    by_corner: dict[str, dict[str, np.ndarray]] = {corner: {} for corner in CORNER_PAIRS}
     if len(catalog) == 0:
         return by_corner
 
     group_ids = np.asarray(catalog["group_id"], dtype=str)
-    for group_id in dict.fromkeys(group_ids):  # preserves first-seen order
+    det_names = np.asarray(catalog["det_name"], dtype=str)
+    # One pass bucketing row indices by group, preserving first-seen group
+    # order and, within a group, catalog row order -- both of which the
+    # caller's output row order and "first row answers for the group" rule
+    # depend on.
+    indices_by_group: dict[str, list[int]] = {}
+    for idx, group_id in enumerate(group_ids):
         if not group_id:
             continue
-        rows = catalog[group_ids == group_id]
+        indices_by_group.setdefault(str(group_id), []).append(idx)
+
+    for group_id, indices in indices_by_group.items():
         corner = None
-        for det_name in np.asarray(rows["det_name"], dtype=str):
-            corner = CORNER_BY_DET_NAME.get(str(det_name))
+        for idx in indices:
+            corner = CORNER_BY_DET_NAME.get(det_names[idx])
             if corner is not None:
                 break
         if corner is None:
             continue
-        by_corner[corner][group_id] = rows
+        by_corner[corner][group_id] = np.asarray(indices, dtype=int)
     return by_corner
 
 
-def _extra_focal_det_id(rows: QTable) -> int | None:
+def _extra_focal_det_id(arrays: _CatalogArrays, indices: np.ndarray) -> int | None:
     """The SW0 (extra-focal) detector id for the corner these rows belong to.
 
     The corner's two detector ids are always adjacent with SW0 first, so
@@ -338,8 +407,10 @@ def _extra_focal_det_id(rows: QTable) -> int | None:
 
     Parameters
     ----------
-    rows : `astropy.table.QTable`
-        The catalog rows for one fit group of a corner.
+    arrays : `_CatalogArrays`
+        The catalog columns, as extracted once by the caller.
+    indices : `numpy.ndarray`
+        Catalog row indices for one fit group of a corner.
 
     Returns
     -------
@@ -347,14 +418,12 @@ def _extra_focal_det_id(rows: QTable) -> int | None:
         The extra-focal (SW0) detector id, or `None` if no recognized
         corner detector is found among the rows.
     """
-    for det_name, det_id in zip(
-        np.asarray(rows["det_name"], dtype=str), np.asarray(rows["det_id"], dtype=int)
-    ):
-        side = CORNER_DEFOCAL_BY_DET_NAME.get(str(det_name))
+    for idx in indices:
+        side = CORNER_DEFOCAL_BY_DET_NAME.get(arrays.det_name[idx])
         if side == "extra":
-            return int(det_id)
+            return int(arrays.det_id[idx])
         if side == "intra":
-            return int(det_id) - 1
+            return int(arrays.det_id[idx]) - 1
     return None
 
 
@@ -412,47 +481,53 @@ def build_zernikes_tables(
     deviation_columns = [f"Z{j}_deviation" for j in noll_indices]
     band = str(catalog["band"][0]) if len(catalog) > 0 else ""
 
+    by_corner = _groups_by_corner(catalog)
+    if not any(by_corner.values()):
+        return {}
+    arrays = _CatalogArrays.from_catalog(catalog)
+
     tables: dict[int, QTable] = {}
-    for corner, groups in _groups_by_corner(catalog).items():
+    for corner, groups in by_corner.items():
         if not groups:
             continue
 
         sw0, sw1 = CORNER_PAIRS[corner]
         det_names_by_side: dict[str, str | None] = {"extra": None, "intra": None}
         det_id = None
-        table = _init_table(noll_indices)
+        rows: list[dict] = []
         fwhm: list[float] = []
         fit_success: list[bool] = []
 
-        for i, rows in enumerate(groups.values()):
+        for i, indices in enumerate(groups.values()):
             if det_id is None:
-                det_id = _extra_focal_det_id(rows)
+                det_id = _extra_focal_det_id(arrays, indices)
 
-            det_names = np.asarray(rows["det_name"], dtype=str)
-            sides = np.array([CORNER_DEFOCAL_BY_DET_NAME.get(str(n), "") for n in det_names])
+            sides = np.array([CORNER_DEFOCAL_BY_DET_NAME.get(arrays.det_name[idx], "") for idx in indices])
+            by_side = {side: indices[sides == side] for side in _SIDES}
             for side in _SIDES:
-                side_rows = rows[sides == side]
-                if len(side_rows) > 0:
+                if len(by_side[side]) > 0:
                     det_names_by_side[side] = sw1 if side == "intra" else sw0
 
             row: dict = {"label": f"{prefix}{i + 1}", "used": False}
             for side in _SIDES:
-                for key, value in _side_values(rows[sides == side]).items():
+                for key, value in _side_values(arrays, by_side[side]).items():
                     row[f"{side}_{key}"] = value
 
             # Every member row of a group carries the same replicated fit, so
             # the first answers for all of them.
-            zk_deviation = np.asarray(rows["zk_deviation_ccs"][0].to_value(u.micron), dtype=float)
+            zk_deviation = arrays.zk_deviation_micron[indices[0]]
             for j, col in zip(noll_indices, deviation_columns):
                 value = zk_deviation[j] if j < len(zk_deviation) else np.nan
-                row[col] = value * 1e3 * u.nm
-            table.add_row(row)
+                row[col] = value * 1e3
+            rows.append(row)
 
-            fwhm.append(float(rows["group_fwhm"][0].to_value(u.arcsec)))
-            fit_success.append(bool(rows["group_fit_success"][0]))
+            fwhm.append(float(arrays.group_fwhm_arcsec[indices[0]]))
+            fit_success.append(bool(arrays.group_fit_success[indices[0]]))
 
         if det_id is None:
             continue
+
+        table = _build_table(noll_indices, rows)
 
         table.meta = _table_metadata(noll_indices, det_names_by_side, visit_id, cam_name, band, visit_info)
         table.meta["estimatorInfo"] = {"fwhm": fwhm, "fit_success": fit_success}
