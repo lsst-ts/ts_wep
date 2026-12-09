@@ -667,7 +667,8 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
         Narrows the per-detector calibration refs to the detectors the raws
         actually cover, fetches each input dataset type separately so the
         I/O can be timed per type, then calls `run` and persists whichever
-        outputs the config enables.
+        outputs the config enables.  The Zernikes are written first, and the
+        diagnostic plots are not drawn until everything else is written.
 
         Parameters
         ----------
@@ -732,17 +733,9 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             instrument=str(quantumDataId["instrument"]),
         )
         self.log.info("run() execution: %.3fs", time.perf_counter() - t_run0)
-        butlerQC.put(outputs.cornerResults, outputRefs.cornerResults)
 
-        if self.config.doSelectionOutput:
-            butlerQC.put(outputs.detectorImages, outputRefs.detectorImages)
-            butlerQC.put(outputs.selectionOverlays, outputRefs.selectionOverlays)
-
-        if self.config.savePlots:
-            # Written through the subtask that drew them, so a figure lands in
-            # the butler identically whether it was built here or standalone.
-            self.plot.putPlots(butlerQC, outputRefs, outputs.plots)
-
+        # The AOS closed loop is waiting for the Zernikes, so they are written
+        # before anything else.
         if self.config.doZernikesOutput:
             # A ref is predicted for every corner detector the query
             # covers, but only the extra-focal ones are keys here: the
@@ -757,6 +750,21 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
                     )
                     continue
                 butlerQC.put(table, ref)
+            self.log.info("Wrote the corner Zernikes")
+
+        butlerQC.put(outputs.cornerResults, outputRefs.cornerResults)
+
+        if self.config.doSelectionOutput:
+            butlerQC.put(outputs.detectorImages, outputRefs.detectorImages)
+            butlerQC.put(outputs.selectionOverlays, outputRefs.selectionOverlays)
+
+        if self.config.savePlots:
+            t_plot0 = time.perf_counter()
+            plots = self.plot.run(outputs.cornerResults, outputs.detectorImages, outputs.selectionOverlays)
+            self.log.info("Diagnostic plot: %.3fs", time.perf_counter() - t_plot0)
+            # Written through the subtask that drew them, so a figure lands in
+            # the butler identically whether it was built here or standalone.
+            self.plot.putPlots(butlerQC, outputRefs, plots)
 
     @timeMethod
     def run(
@@ -821,9 +829,8 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             Struct with fields ``donuts`` (selected donuts),
             ``wfResults`` (per-group fit results), ``cornerResults`` (the
             per-donut catalog), ``zernikes`` (per-corner tables, empty
-            unless ``doZernikesOutput``), ``detectorImages`` and
-            ``selectionOverlays`` (focal-plane plot inputs), and ``plots``
-            (the diagnostic figures, None unless ``savePlots``).
+            unless ``doZernikesOutput``), and ``detectorImages`` and
+            ``selectionOverlays`` (focal-plane plot inputs).
         """
         self.log.info(
             _colorize(
@@ -882,8 +889,7 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
         wf_results = self._runWfPool(groups, num_cores)
         danish_elapsed = time.perf_counter() - t_stage0
 
-        t_plot0 = time.perf_counter()
-        run_elapsed = t_plot0 - t_run0
+        run_elapsed = time.perf_counter() - t_run0
         self.log.info(
             _colorize(
                 "Timing summary: butler=%.3fs  refcat=%.3fs  cutout=%.3fs  danish=%.3fs  total=%.3fs",
@@ -928,16 +934,11 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             instrument=instrument,
         )
 
-        # Always built, whatever `doSelectionOutput` says: the plot below reads
-        # them straight from memory, so the config governs only whether they
-        # are also persisted for a later standalone replot.
+        # Always built, whatever `doSelectionOutput` says: the plots are drawn
+        # from them straight from memory, so the config governs only whether
+        # they are also persisted for a later standalone replot.
         detector_images = _build_detector_image_table(results, visit_id, instrument)
         selection_overlays = _build_overlay_table(results, visit_id, instrument)
-
-        plots = None
-        if self.config.savePlots:
-            plots = self.plot.run(catalog, detector_images, selection_overlays)
-            self.log.info("Diagnostic plot: %.3fs", time.perf_counter() - t_plot0)
 
         # Built from the finished catalog rather than from wf_results, so the
         # two outputs cannot disagree about what was fit.
@@ -963,7 +964,6 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             zernikes=zernikes,
             detectorImages=Table(detector_images),
             selectionOverlays=Table(selection_overlays),
-            plots=plots,
         )
 
     def _indexInputs(

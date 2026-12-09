@@ -31,11 +31,13 @@ from __future__ import annotations
 import unittest
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 import numpy as np
 
+import lsst.pipe.base as pipeBase
 from lsst.ts.wep.blitz.dataStructures import Donut
-from lsst.ts.wep.blitz.donutBlitzCorner import DonutBlitzCornerTask
+from lsst.ts.wep.blitz.donutBlitzCorner import _BUTLER_INPUTS, DonutBlitzCornerConfig, DonutBlitzCornerTask
 from lsst.ts.wep.blitz.utils import _ZK_JMAX
 
 
@@ -201,6 +203,69 @@ class TestAnnotateDonutsRejectsNanIntrinsics(unittest.TestCase):
         self.assertTrue(bad.rejected_nan_intrinsics)
         self.assertTrue(bad.rejected)
         self.assertFalse(good.rejected_nan_intrinsics)
+
+
+class _DataId(dict):
+    """A data ID stand-in that, like an unexpanded one, has no group."""
+
+    def hasFull(self) -> bool:
+        return False
+
+
+class TestOutputOrder(unittest.TestCase):
+    """The order `runQuantum` writes its outputs in."""
+
+    def test_zernikes_are_written_first_and_plots_drawn_last(self) -> None:
+        """The AOS closed loop waits on the Zernikes, so nothing may delay them
+        once `run` returns, least of all drawing the plots.
+        """
+        config = DonutBlitzCornerConfig()
+        config.doZernikesOutput = True
+        config.doSelectionOutput = True
+        config.savePlots = True
+        task = DonutBlitzCornerTask(config=config)
+
+        inputs: dict[str, list] = {name: [] for name in _BUTLER_INPUTS}
+        inputs["raws"] = [SimpleNamespace(dataId=_DataId(exposure=1, detector=191))]
+        # 192 is intra-focal: it has a predicted ref, but no table.
+        zernikeRefs = [SimpleNamespace(dataId=_DataId(detector=detector)) for detector in (191, 192, 195)]
+        outputRefs = SimpleNamespace(
+            zernikes=zernikeRefs,
+            cornerResults="cornerResults",
+            detectorImages="detectorImages",
+            selectionOverlays="selectionOverlays",
+        )
+        outputs = pipeBase.Struct(
+            zernikes={191: "table191", 195: "table195"},
+            cornerResults="catalog",
+            detectorImages="images",
+            selectionOverlays="overlays",
+        )
+
+        calls = mock.Mock()
+        butlerQC = calls.butlerQC
+        butlerQC.quantum.dataId = {"instrument": "LSSTCam"}
+        with (
+            mock.patch.object(task, "run", calls.run),
+            mock.patch.object(task.plot, "run", calls.drawPlots),
+            mock.patch.object(task.plot, "putPlots", calls.putPlots),
+        ):
+            calls.run.return_value = outputs
+            task.runQuantum(butlerQC, SimpleNamespace(**inputs), outputRefs)
+
+        callsAfterRun = calls.mock_calls[[name for name, _, _ in calls.mock_calls].index("run") + 1 :]
+        self.assertEqual(
+            callsAfterRun,
+            [
+                mock.call.butlerQC.put("table191", zernikeRefs[0]),
+                mock.call.butlerQC.put("table195", zernikeRefs[2]),
+                mock.call.butlerQC.put("catalog", "cornerResults"),
+                mock.call.butlerQC.put("images", "detectorImages"),
+                mock.call.butlerQC.put("overlays", "selectionOverlays"),
+                mock.call.drawPlots("catalog", "images", "overlays"),
+                mock.call.putPlots(butlerQC, outputRefs, calls.drawPlots.return_value),
+            ],
+        )
 
 
 if __name__ == "__main__":

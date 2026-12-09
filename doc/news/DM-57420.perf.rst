@@ -1,0 +1,1 @@
+Write the corner-mode Zernikes before drawing the diagnostic plots, so the AOS closed loop no longer waits for the plots.
