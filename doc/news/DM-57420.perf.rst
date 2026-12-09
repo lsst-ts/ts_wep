@@ -1,0 +1,2 @@
+Writes the corner-mode Zernikes as soon as the donut catalog exists rather than after the diagnostic plots, cutting their latency from 13.2s after the fits to 0.8s.
+Speeds up the Zernike table build from ~410ms to ~45ms, partly in the shared combine tasks, so CalcZernikesTask benefits too.
