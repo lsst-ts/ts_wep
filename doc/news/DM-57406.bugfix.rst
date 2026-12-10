@@ -1,1 +1,0 @@
-Fixes a np.rad2deg(None) bug in blitz FAM when the spider is not modeled.

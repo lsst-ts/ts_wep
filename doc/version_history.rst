@@ -17,6 +17,37 @@ Version History
 
 .. towncrier release notes start
 
+v18.2.0 (2026-12-10)
+====================
+
+New Features
+------------
+
+- - Matched the blitz WCS refit against ``DonutDetectDiameterTask``'s quality-cut peaks with a
+    four-point pinwheel, and rejected a refit whose pixel scale or anisotropy drifts from the camera
+    model, taking corner-mode refit failures from 4.1% to 0.3% of detector-visits. (`DM-57425 <https://rubinobs.atlassian.net//browse/DM-57425>`_)
+
+
+Bug Fixes
+---------
+
+- Fixes a np.rad2deg(None) bug in blitz FAM when the spider is not modeled. (`DM-57406 <https://rubinobs.atlassian.net//browse/DM-57406>`_)
+- Fixed ``CalcZernikesTask.empty`` so the ``average`` row of the Zernike
+  table is always marked ``used=False``, including the all-donuts-fail
+  path where an existing table is passed through. This keeps the
+  invariant that an all-NaN average row is never flagged as ``used``, so
+  downstream consumers (e.g. MTAOS) can reject it via the flag rather
+  than inspecting the coefficient values. (`RSO-1195 <https://rubinobs.atlassian.net//browse/RSO-1195>`_)
+
+
+Performance Enhancement
+-----------------------
+
+- Reconfigure blitz ISR config to take the new fast path. (`DM-57405 <https://rubinobs.atlassian.net//browse/DM-57405>`_)
+- Write the corner-mode Zernikes before drawing the diagnostic plots, so the AOS closed loop no longer waits for the plots.
+  Speed up building the Zernike tables, partly in the shared combine tasks, so CalcZernikesTask benefits too. (`DM-57420 <https://rubinobs.atlassian.net//browse/DM-57420>`_)
+
+
 v18.1.0 (2026-12-01)
 ====================
 
