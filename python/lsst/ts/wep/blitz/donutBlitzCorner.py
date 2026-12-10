@@ -388,6 +388,21 @@ class DonutBlitzCornerConfig(
         doc="Maximum allowed on-sky scatter (arcsec) for WCS refit to be accepted.",
         default=1.0,
     )
+    maxWcsScaleDev: pexConfig.Field[float] = pexConfig.Field[float](
+        doc=(
+            "Largest fractional pixel-scale change a refit WCS may show "
+            "against the camera WCS before it is rejected."
+        ),
+        default=0.02,
+    )
+    maxWcsAnisoDev: pexConfig.Field[float] = pexConfig.Field[float](
+        doc=(
+            "Largest change in anisotropy -- the ratio of the CD matrix "
+            "singular values -- a refit WCS may show against the camera WCS "
+            "before it is rejected."
+        ),
+        default=0.03,
+    )
     astromRefFilter: pexConfig.Field[str] = pexConfig.Field[str](
         doc=(
             "Filter name to read from the reference catalog when fitting the "
@@ -547,6 +562,10 @@ class DonutBlitzCornerConfig(
         reference catalog's full filter names.
         """
         super().setDefaults()
+        amp_config = self.isr.overscanCamera.defaultDetectorConfig.defaultAmpConfig
+        amp_config.parallelOverscanConfig.parallelOverscanImageThreshold = np.inf
+        self.isr.crosstalk.doCrosstalkMask = False  # Skip the unused crosstalk mask plane
+
         self.isr.doAmpOffset = False
         self.isr.ampOffset.doApplyAmpOffset = False
         self.isr.doBrighterFatter = False
@@ -569,6 +588,11 @@ class DonutBlitzCornerConfig(
         self.isr.doITLEdgeBleedMask = False
         self.isr.qa.saveStats = False
 
+        # Configured to support astrometric matching.  The diameter detection
+        # needs fewer, but including more only shifts the reported diameter
+        # ~0.4% in test data.
+        self.measureDiameter.nPeaks = 20
+
         self.astrometry.wcsFitter.retarget(FitAffineWcsTask)
         self.astrometry.doMagnitudeOutlierRejection = False
         self.astrometry.referenceSelector.doMagLimit = True
@@ -583,6 +607,13 @@ class DonutBlitzCornerConfig(
         self.astrometry.sourceSelector["science"].doCentroidErrorLimit = False
         self.astrometry.maxIter = 5
         self.astrometry.matcher.maxOffsetPix = 1000
+
+        # Every source in the trial pinwheel needs a reference counterpart
+        # simultaneously, and a sparse field offers few enough donuts that six
+        # at once is often unavailable. Four is a weaker pattern, so it leans
+        # on subsequent quality control to reject the chance coincidences it
+        # admits.
+        self.astrometry.matcher.numPointsForShape = 4
 
         # Cap the references handed to the pattern matcher.  Essential for
         # keeping the cost to refit the WCS near the galactic bulge.
@@ -663,7 +694,8 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
         Narrows the per-detector calibration refs to the detectors the raws
         actually cover, fetches each input dataset type separately so the
         I/O can be timed per type, then calls `run` and persists whichever
-        outputs the config enables.
+        outputs the config enables.  The Zernikes are written first, and the
+        diagnostic plots are not drawn until everything else is written.
 
         Parameters
         ----------
@@ -728,17 +760,9 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             instrument=str(quantumDataId["instrument"]),
         )
         self.log.info("run() execution: %.3fs", time.perf_counter() - t_run0)
-        butlerQC.put(outputs.cornerResults, outputRefs.cornerResults)
 
-        if self.config.doSelectionOutput:
-            butlerQC.put(outputs.detectorImages, outputRefs.detectorImages)
-            butlerQC.put(outputs.selectionOverlays, outputRefs.selectionOverlays)
-
-        if self.config.savePlots:
-            # Written through the subtask that drew them, so a figure lands in
-            # the butler identically whether it was built here or standalone.
-            self.plot.putPlots(butlerQC, outputRefs, outputs.plots)
-
+        # The AOS closed loop is waiting for the Zernikes, so they are written
+        # before anything else.
         if self.config.doZernikesOutput:
             # A ref is predicted for every corner detector the query
             # covers, but only the extra-focal ones are keys here: the
@@ -753,6 +777,21 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
                     )
                     continue
                 butlerQC.put(table, ref)
+            self.log.info("Wrote the corner Zernikes")
+
+        butlerQC.put(outputs.cornerResults, outputRefs.cornerResults)
+
+        if self.config.doSelectionOutput:
+            butlerQC.put(outputs.detectorImages, outputRefs.detectorImages)
+            butlerQC.put(outputs.selectionOverlays, outputRefs.selectionOverlays)
+
+        if self.config.savePlots:
+            t_plot0 = time.perf_counter()
+            plots = self.plot.run(outputs.cornerResults, outputs.detectorImages, outputs.selectionOverlays)
+            self.log.info("Diagnostic plot: %.3fs", time.perf_counter() - t_plot0)
+            # Written through the subtask that drew them, so a figure lands in
+            # the butler identically whether it was built here or standalone.
+            self.plot.putPlots(butlerQC, outputRefs, plots)
 
     @timeMethod
     def run(
@@ -817,9 +856,8 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             Struct with fields ``donuts`` (selected donuts),
             ``wfResults`` (per-group fit results), ``cornerResults`` (the
             per-donut catalog), ``zernikes`` (per-corner tables, empty
-            unless ``doZernikesOutput``), ``detectorImages`` and
-            ``selectionOverlays`` (focal-plane plot inputs), and ``plots``
-            (the diagnostic figures, None unless ``savePlots``).
+            unless ``doZernikesOutput``), and ``detectorImages`` and
+            ``selectionOverlays`` (focal-plane plot inputs).
         """
         self.log.info(
             _colorize(
@@ -878,8 +916,7 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
         wf_results = self._runWfPool(groups, num_cores)
         danish_elapsed = time.perf_counter() - t_stage0
 
-        t_plot0 = time.perf_counter()
-        run_elapsed = t_plot0 - t_run0
+        run_elapsed = time.perf_counter() - t_run0
         self.log.info(
             _colorize(
                 "Timing summary: butler=%.3fs  refcat=%.3fs  cutout=%.3fs  danish=%.3fs  total=%.3fs",
@@ -924,16 +961,11 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             instrument=instrument,
         )
 
-        # Always built, whatever `doSelectionOutput` says: the plot below reads
-        # them straight from memory, so the config governs only whether they
-        # are also persisted for a later standalone replot.
+        # Always built, whatever `doSelectionOutput` says: the plots are drawn
+        # from them straight from memory, so the config governs only whether
+        # they are also persisted for a later standalone replot.
         detector_images = _build_detector_image_table(results, visit_id, instrument)
         selection_overlays = _build_overlay_table(results, visit_id, instrument)
-
-        plots = None
-        if self.config.savePlots:
-            plots = self.plot.run(catalog, detector_images, selection_overlays)
-            self.log.info("Diagnostic plot: %.3fs", time.perf_counter() - t_plot0)
 
         # Built from the finished catalog rather than from wf_results, so the
         # two outputs cannot disagree about what was fit.
@@ -959,7 +991,6 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             zernikes=zernikes,
             detectorImages=Table(detector_images),
             selectionOverlays=Table(selection_overlays),
-            plots=plots,
         )
 
     def _indexInputs(
@@ -1219,6 +1250,8 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
                 max_fit_scatter=self.config.maxFitScatter,
                 astrom_ref_filter=self.config.astromRefFilter,
                 photo_ref_filter=photo_filter_name,
+                max_wcs_scale_dev=self.config.maxWcsScaleDev,
+                max_wcs_aniso_dev=self.config.maxWcsAnisoDev,
                 telescope=batoid.Optic.fromYaml(f"{self.config.opticsModel.format(band=band)}.yaml"),
                 corner_detectors=inputs.corner_detectors,
                 det_refcats=det_refcats,

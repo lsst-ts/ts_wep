@@ -1,0 +1,1 @@
+Reconfigure blitz ISR config to take the new fast path.

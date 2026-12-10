@@ -273,9 +273,7 @@ def _rot_tel_pos_rad(visit_info: VisitInfo) -> float:
 
     Both blitz tasks need this and neither can avoid computing it: the
     CCS -> OCS Zernike rotation the output catalog applies is a function of it,
-    whereas modeling spider shadows -- the other consumer -- is opt-in.  So it
-    is always evaluated, and each caller decides separately whether to hand the
-    degrees form to the fitter.
+    and so is the OCS term of the intrinsic Zernike lookup.
 
     The interval is closed at ``-pi``, not at ``+pi``: ``(x + pi) % 2pi - pi``
     sends both ends to ``-pi``.  Both call sites' comments used to claim
@@ -468,6 +466,12 @@ class CowStore:
         Reference-catalog filter used for astrometry. Shared by both modes.
     photo_ref_filter : str
         Reference-catalog filter used for photometry. Shared by both modes.
+    max_wcs_scale_dev : float
+        Largest fractional pixel-scale change a refit WCS may show against
+        the camera WCS. Shared by both modes.
+    max_wcs_aniso_dev : float
+        Largest anisotropy change a refit WCS may show against the camera
+        WCS. Shared by both modes.
     telescope : batoid.Optic
         The in-focus telescope. Shared by both modes.
     build_detector_view : bool
@@ -488,8 +492,8 @@ class CowStore:
         Whether to save wavefront images. Full-array mode only.
     band : str
         The observing band. Full-array mode only.
-    rtp_deg : float or None
-        rotTelPos in degrees, or None. Full-array mode only.
+    rtp_deg : float
+        rotTelPos in degrees. Full-array mode only.
     boresight_alt_rad : float or None
         Boresight altitude in radians, or None. Full-array mode only.
     intra_exposure : int
@@ -522,6 +526,8 @@ class CowStore:
     max_fit_scatter: float
     astrom_ref_filter: str
     photo_ref_filter: str
+    max_wcs_scale_dev: float
+    max_wcs_aniso_dev: float
     telescope: batoid.Optic
     # Whether the cutout workers build a `DetectorView` for the focal-plane
     # selection plot. True in corner mode, where it's cheap and False in
@@ -536,7 +542,7 @@ class CowStore:
     save_stamps: bool
     save_wf_images: bool
     band: str
-    rtp_deg: float | None
+    rtp_deg: float
     boresight_alt_rad: float | None
     intra_exposure: int
     extra_exposure: int
@@ -577,6 +583,8 @@ class CowStore:
         max_fit_scatter: float,
         astrom_ref_filter: str,
         photo_ref_filter: str,
+        max_wcs_scale_dev: float,
+        max_wcs_aniso_dev: float,
         telescope: batoid.Optic,
         corner_detectors: dict[str, CornerDetectorInputs],
         det_refcats: dict[str, RefcatLoad | None],
@@ -616,6 +624,10 @@ class CowStore:
             Reference-catalog filter used for astrometry.
         photo_ref_filter : str
             Reference-catalog filter used for photometry.
+        max_wcs_scale_dev : float
+            Largest fractional pixel-scale change a refit WCS may show.
+        max_wcs_aniso_dev : float
+            Largest anisotropy change a refit WCS may show.
         telescope : batoid.Optic
             The in-focus telescope.
         corner_detectors : dict of str to CornerDetectorInputs
@@ -645,6 +657,8 @@ class CowStore:
         store.max_fit_scatter = max_fit_scatter
         store.astrom_ref_filter = astrom_ref_filter
         store.photo_ref_filter = photo_ref_filter
+        store.max_wcs_scale_dev = max_wcs_scale_dev
+        store.max_wcs_aniso_dev = max_wcs_aniso_dev
         store.telescope = telescope
         store.build_detector_view = build_detector_view
         store.corner_detectors = corner_detectors
@@ -668,13 +682,15 @@ class CowStore:
         max_fit_scatter: float,
         astrom_ref_filter: str,
         photo_ref_filter: str,
+        max_wcs_scale_dev: float,
+        max_wcs_aniso_dev: float,
         telescope: batoid.Optic,
         fam_detectors: dict[int, FamDetectorInputs],
         pair_match_tolerance: float,
         save_stamps: bool,
         save_wf_images: bool,
         band: str,
-        rtp_deg: float | None,
+        rtp_deg: float,
         boresight_alt_rad: float | None,
         intra_exposure: int,
         extra_exposure: int,
@@ -716,6 +732,10 @@ class CowStore:
             Reference-catalog filter used for astrometry.
         photo_ref_filter : str
             Reference-catalog filter used for photometry.
+        max_wcs_scale_dev : float
+            Largest fractional pixel-scale change a refit WCS may show.
+        max_wcs_aniso_dev : float
+            Largest anisotropy change a refit WCS may show.
         telescope : batoid.Optic
             The in-focus telescope.
         fam_detectors : dict of int to FamDetectorInputs
@@ -728,8 +748,8 @@ class CowStore:
             Whether to save wavefront images.
         band : str
             The observing band.
-        rtp_deg : float or None
-            rotTelPos in degrees, or None.
+        rtp_deg : float
+            rotTelPos in degrees.
         boresight_alt_rad : float or None
             Boresight altitude in radians, or None.
         intra_exposure : int
@@ -762,6 +782,8 @@ class CowStore:
         store.max_fit_scatter = max_fit_scatter
         store.astrom_ref_filter = astrom_ref_filter
         store.photo_ref_filter = photo_ref_filter
+        store.max_wcs_scale_dev = max_wcs_scale_dev
+        store.max_wcs_aniso_dev = max_wcs_aniso_dev
         store.telescope = telescope
         # Never in full-array mode: `_cutout_one_exposure` is shared with
         # corner mode, and here it runs twice per detector over 189 science

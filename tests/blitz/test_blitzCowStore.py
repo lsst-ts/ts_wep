@@ -72,6 +72,8 @@ def _corner_store(**overrides: Any) -> CowStore:
         max_fit_scatter=2.0,
         astrom_ref_filter="phot_g_mean",
         photo_ref_filter="lsst_r",
+        max_wcs_scale_dev=0.02,
+        max_wcs_aniso_dev=0.03,
         telescope=_STUB_TELESCOPE,
         corner_detectors={
             "R00_SW0": CornerDetectorInputs(
