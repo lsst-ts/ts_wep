@@ -89,7 +89,8 @@ class CombineZernikesWeightedTask(CombineZernikesSigmaClipTask):
         super()._combineZernikes(zkTable)
 
         # Redo the average using weights over the sigma-clipped survivors.
-        useIdx = np.where(zkTable[zkTable["label"] != "average"]["used"])[0]
+        # Slice column then mask for efficiency.
+        useIdx = np.where(zkTable["used"][zkTable["label"] != "average"])[0]
 
         estimatorInfo = zkTable.meta.get("estimatorInfo", {})
         weight = estimatorInfo.get("weight", None)
