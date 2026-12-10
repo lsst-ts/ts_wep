@@ -232,7 +232,7 @@ def _fam_group_donuts(
     intra_source: str,
     extra_source: str,
     band: str,
-    rtp_deg: float | None,
+    rtp_deg: float,
     alt_rad: float | None,
 ) -> tuple[list, list, str]:
     """Build `_WfGroup` work units for one detector of a FAM pair.
@@ -263,7 +263,7 @@ def _fam_group_donuts(
         by the ``paired`` mode to choose the pairing path.
     band : str
         Photometric band of the exposures, attached to each group.
-    rtp_deg : float or None
+    rtp_deg : float
         Rotator telescope position angle in degrees, attached to each
         group.
     alt_rad : float or None
@@ -565,11 +565,14 @@ def _fam_detector_worker(args: tuple) -> FamDetectorResult:
         # worker that dies instead of returning hangs the whole quantum, so the
         # contract here is that this function always returns its dict.
         out.error = f"{type(exc).__name__}: {exc}"[:_ERROR_MAX_CHARS]
+        # exc_info so the traceback reaches the log (it does not reach `out`,
+        # whose error string is truncated to fit a catalog column).
         _log.warning(
             "FAM worker failed on detector %s (%s): %s",
             det_id,
             out.det_name or "?",
             out.error,
+            exc_info=True,
         )
     finally:
         out.worker_wall = time.perf_counter() - t_wall0

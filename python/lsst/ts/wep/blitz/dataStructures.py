@@ -600,8 +600,8 @@ class _WfGroup:
         Id shared by every member and carried onto their results.
     band : str
         Band the group's donuts were observed in.
-    rtp : float or None
-        Boresight rotation (spider angle) in degrees, or None.
+    rtp : float
+        Rotator telescope position (rotTelPos) in degrees.
     alt : float or None
         Boresight altitude in radians, or None.
     """
@@ -609,7 +609,7 @@ class _WfGroup:
     donuts: list[Donut]  # donut dicts, ordered; each carries its own "det_name" key
     group_id: str
     band: str
-    rtp: float | None  # Boresight rotation (spider angle), degrees or None
+    rtp: float  # rotTelPos, degrees
     alt: float | None  # Boresight altitude, radians or None
 
 
