@@ -56,7 +56,7 @@ class CombineZernikesBaseTask(pipeBase.Task, metaclass=abc.ABCMeta):
         zkTable: Table,
         colName: str,
         function: Callable = np.nanmean,
-        useIdx: list | None = None,
+        useIdx: list[int] | np.ndarray[bool] | None = None,
     ) -> None:
         """Set average value for a Zernike column.
 
@@ -74,7 +74,7 @@ class CombineZernikesBaseTask(pipeBase.Task, metaclass=abc.ABCMeta):
             The function to use to calculate the average value.
             It should take a single argument which is an array
             of values to average. (default is `np.nanmean`)
-        useIdx : `list` of `int` or `numpy.ndarray` of `bool`, optional
+        useIdx : `list`[`int`] or `numpy.ndarray` of `bool` or `None`, optional
             The indices of the rows to use when calculating
             the average value, or a boolean mask over those rows.
             If None, all rows are used. (default is None)
