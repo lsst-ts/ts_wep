@@ -1,0 +1,1 @@
+Removed ``BlitzDetectTask`` and the ``blitzDetect`` subtask of both blitz tasks. When the WCS refit or the reference-catalog selection fails, the fallback donut selection now runs on the ``DonutDetectDiameterTask`` peaks the refit already uses, and ``det_meta`` no longer carries a ``detect_run`` timing.

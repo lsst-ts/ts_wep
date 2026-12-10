@@ -74,9 +74,10 @@ def _selector(allow_fluxless: bool) -> DonutSourceSelectorTask:
 def _blitz_detections() -> QTable:
     """What the blitz-detection path hands the selector.
 
-    Mirrors `cutoutPipeline`: the `blitzDetect` columns, plus the
-    refcat-provenance columns filled with NaN so a blitz-path donut is a row
-    with NaN magnitudes rather than a row with a different schema.
+    Mirrors `cutoutPipeline`: the diameter task's detections cut to the three
+    columns it keeps, plus the refcat-provenance columns filled with NaN so a
+    blitz-path donut is a row with NaN magnitudes rather than a row with a
+    different schema.
     """
     table = QTable(
         {

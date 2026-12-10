@@ -179,8 +179,6 @@ Top-level pipeline tasks:
 
 Pipeline stages (run as subtasks within the top-level tasks):
 
-* **BlitzDetectTask**: Template cross-correlation donut detection on a post-ISR exposure.
-* **BlitzDetectConfig**: Configuration setup for ``BlitzDetectTask``.
 * **MeasureDonutCandidatesTask**: Aperture photometry and quality metrics for candidate donuts.
 * **MeasureDonutCandidatesConfig**: Configuration setup for ``MeasureDonutCandidatesTask``.
 * **CutDonutStampsTask**: Cuts donut stamps and evaluates saturation, flux-fraction, and SNR rejection criteria.
