@@ -470,6 +470,21 @@ class DonutBlitzFamConfig(
         doc="Maximum allowed on-sky scatter (arcsec) for WCS refit to be accepted.",
         default=1.0,
     )
+    maxWcsScaleDev: pexConfig.Field[float] = pexConfig.Field[float](
+        doc=(
+            "Largest fractional pixel-scale change a refit WCS may show "
+            "against the camera WCS before it is rejected."
+        ),
+        default=0.02,
+    )
+    maxWcsAnisoDev: pexConfig.Field[float] = pexConfig.Field[float](
+        doc=(
+            "Largest change in anisotropy -- the ratio of the CD matrix "
+            "singular values -- a refit WCS may show against the camera WCS "
+            "before it is rejected."
+        ),
+        default=0.03,
+    )
     astromRefFilter: pexConfig.Field[str] = pexConfig.Field[str](
         doc=(
             "Filter name to read from the reference catalog when fitting the "
@@ -655,6 +670,11 @@ class DonutBlitzFamConfig(
         self.isr.doITLEdgeBleedMask = False
         self.isr.qa.saveStats = False
 
+        # These peaks are also the WCS refit's source list, and the matcher's
+        # required match count scales with its length, so FAM takes twice
+        # corner mode's 20 -- a science sensor has room for them.
+        self.measureDiameter.nPeaks = 40
+
         self.astrometry.wcsFitter.retarget(FitAffineWcsTask)
         self.astrometry.doMagnitudeOutlierRejection = False
         self.astrometry.referenceSelector.doMagLimit = True
@@ -669,6 +689,13 @@ class DonutBlitzFamConfig(
         self.astrometry.sourceSelector["science"].doCentroidErrorLimit = False
         self.astrometry.maxIter = 5
         self.astrometry.matcher.maxOffsetPix = 1000
+
+        # Every source in the trial pinwheel needs a reference counterpart
+        # simultaneously, and a sparse field offers few enough donuts that six
+        # at once is often unavailable. Four is a weaker pattern, so it leans
+        # on subsequent quality control to reject the chance coincidences it
+        # admits.
+        self.astrometry.matcher.numPointsForShape = 4
 
         # Cap the references handed to the pattern matcher.  Essential for
         # keeping the cost to refit the WCS near the galactic bulge.
@@ -1175,6 +1202,8 @@ class DonutBlitzFamTask(pipeBase.PipelineTask):
                 max_fit_scatter=self.config.maxFitScatter,
                 astrom_ref_filter=self.config.astromRefFilter,
                 photo_ref_filter=photo_filter_name,
+                max_wcs_scale_dev=self.config.maxWcsScaleDev,
+                max_wcs_aniso_dev=self.config.maxWcsAnisoDev,
                 telescope=batoid.Optic.fromYaml(f"{self.config.opticsModel.format(band=band)}.yaml"),
                 fam_detectors=fam_detectors,
                 pair_match_tolerance=self.config.pairMatchTolerance,
