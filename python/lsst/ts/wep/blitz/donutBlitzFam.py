@@ -68,7 +68,6 @@ from lsst.pipe.base import (
 from lsst.ts.wep.task.donutDetectDiameterTask import DonutDetectDiameterTask
 from lsst.ts.wep.task.donutSourceSelectorTask import DonutSourceSelectorTask
 
-from .blitzDetect import BlitzDetectTask
 from .catalogBuilder import _build_donut_catalog, _CatalogOptions, _CatalogTimings
 from .cutDonutStamps import CutDonutStampsTask
 from .dataStructures import FamDetectorResult
@@ -148,7 +147,7 @@ _ERROR_LOG_CHARS = 120
 def _detector_stage_times(r: FamDetectorResult) -> dict[str, float]:
     """Per-stage elapsed times for one detector, in `_STAGE_KEYS` order.
 
-    A FAM worker runs the cutout pipeline once per exposure, so the seven
+    A FAM worker runs the cutout pipeline once per exposure, so the six
     cutout stages are **summed over the pair** -- the two halves are not
     independently interesting, and summing keeps the row comparable to
     ``wall``. ``io`` is likewise already summed by the worker across the raw
@@ -434,10 +433,6 @@ class DonutBlitzFamConfig(
     measureDiameter: pexConfig.ConfigurableField = pexConfig.ConfigurableField(
         target=DonutDetectDiameterTask,
         doc="Donut diameter detection subtask.",
-    )
-    blitzDetect: pexConfig.ConfigurableField = pexConfig.ConfigurableField(
-        target=BlitzDetectTask,
-        doc="Blitz donut detection subtask run on each exposure.",
     )
     astrometry: pexConfig.ConfigurableField = pexConfig.ConfigurableField(
         target=AstrometryTask,
@@ -739,7 +734,6 @@ class DonutBlitzFamTask(pipeBase.PipelineTask):
     isr: IsrTaskLSST
     subtractBackground: SubtractBackgroundTask
     measureDiameter: DonutDetectDiameterTask
-    blitzDetect: BlitzDetectTask
     astrometry: AstrometryTask
     donutSelector: DonutSourceSelectorTask
     measureCandidates: MeasureDonutCandidatesTask
@@ -758,7 +752,6 @@ class DonutBlitzFamTask(pipeBase.PipelineTask):
         self.makeSubtask("isr")
         self.makeSubtask("subtractBackground")
         self.makeSubtask("measureDiameter")
-        self.makeSubtask("blitzDetect")
         self.makeSubtask("astrometry")
         self.makeSubtask("donutSelector")
         self.makeSubtask("measureCandidates")
@@ -1191,7 +1184,6 @@ class DonutBlitzFamTask(pipeBase.PipelineTask):
                 isr_task=self.isr,
                 bkg_task=self.subtractBackground,
                 diam_task=self.measureDiameter,
-                detect_task=self.blitzDetect,
                 astrom_task=self.astrometry,
                 select_task=self.donutSelector,
                 measure_task=self.measureCandidates,
