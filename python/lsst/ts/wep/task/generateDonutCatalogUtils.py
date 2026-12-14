@@ -33,8 +33,8 @@ from lsst.afw.cameraGeom import Detector
 from lsst.afw.geom import SkyWcs
 from lsst.afw.image import Exposure
 from lsst.meas.algorithms import ReferenceObjectLoader
-from lsst.ts.wep.donutSizeCorrelator import DonutSizeCorrelator
 from lsst.ts.wep.task import DonutSourceSelectorTask
+from lsst.ts.wep.task.donutDetectDiameterTask import DonutDetectDiameterTask
 
 
 def runSelection(
@@ -262,9 +262,7 @@ def addVisitInfoToCatTable(exposure: Exposure, donutCat: QTable) -> QTable:
     catVisitInfo["exposure_time"] = visitInfo.exposureTime * u.s
 
     # Estimate the donut diameter
-    correlator = DonutSizeCorrelator()
-    img = correlator.prepButlerExposure(exposure)
-    diameter, *_ = correlator.getDonutDiameter(img)
+    diameter = DonutDetectDiameterTask().run(exposure).diameter
     catVisitInfo["donut_radius"] = 0.5 * diameter
 
     donutCat.meta["visit_info"] = catVisitInfo
