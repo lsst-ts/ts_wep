@@ -349,20 +349,17 @@ class IsrCalibs:
 
 @dataclass
 class CornerDetectorInputs:
-    """One corner sensor's raw exposure and calibrations, already read.
-
-    Corner mode does its butler I/O in the parent, so these are materialized
-    objects that the worker uses directly.
+    """One corner sensor's raw handle and materialized calibrations.
 
     Attributes
     ----------
-    raw : Any
-        The materialized raw exposure for this corner sensor.
+    raw_handle : Any
+        Deferred handle to this corner sensor's raw exposure.
     calibs : IsrCalibs
         The four calibrations ISR needs for this exposure.
     """
 
-    raw: Any
+    raw_handle: Any
     calibs: IsrCalibs
 
 
@@ -478,10 +475,13 @@ class CowStore:
         Whether the cutout workers build a `DetectorView` for the
         focal-plane selection plot. True in corner mode (cheap), False in
         full-array mode (expensive).
+    refcat_handles : list
+        Reference-catalog shard handles. Shared by both modes.
+    butler : Any
+        The butler behind the deferred handles, or None. Shared by both
+        modes.
     corner_detectors : dict of str to CornerDetectorInputs
-        Per-detector raw exposure and calibrations. Corner mode only.
-    det_refcats : dict of str to (RefcatLoad or None)
-        Per-detector loaded reference catalog, or None. Corner mode only.
+        Per-detector raw handle and calibrations. Corner mode only.
     fam_detectors : dict of int to FamDetectorInputs
         Per-detector deferred handles. Full-array mode only.
     pair_match_tolerance : float
@@ -505,10 +505,6 @@ class CowStore:
     radial_scale_by_offsets : dict of _Offsets to float
         Offset triplet to its defocal radial scale, derived in `for_fam`.
         Full-array mode only.
-    refcat_handles : list
-        Reference-catalog deferred handles. Full-array mode only.
-    butler : Any
-        The butler used to resolve handles. Full-array mode only.
     """
 
     # --- Subtasks, shared by both modes.
@@ -533,9 +529,11 @@ class CowStore:
     # selection plot. True in corner mode, where it's cheap and False in
     # full-array mode where it's expensive.
     build_detector_view: bool
+    # --- Butler access, shared by both modes.
+    refcat_handles: list
+    butler: Any
     # --- Corner mode only.
     corner_detectors: dict[str, CornerDetectorInputs]
-    det_refcats: dict[str, RefcatLoad | None]
     # --- Full-array mode only.
     fam_detectors: dict[int, FamDetectorInputs]
     pair_match_tolerance: float
@@ -548,8 +546,6 @@ class CowStore:
     extra_exposure: int
     offsets_by_exposure: dict[int, _Offsets]
     radial_scale_by_offsets: dict[_Offsets, float]
-    refcat_handles: list
-    butler: Any
 
     @classmethod
     def uninitialized(cls) -> CowStore:
@@ -587,7 +583,8 @@ class CowStore:
         max_wcs_aniso_dev: float,
         telescope: batoid.Optic,
         corner_detectors: dict[str, CornerDetectorInputs],
-        det_refcats: dict[str, RefcatLoad | None],
+        refcat_handles: list,
+        butler: Any,
         build_detector_view: bool = True,
     ) -> CowStore:
         """Build the store corner modes cutout and fit workers read.
@@ -631,9 +628,11 @@ class CowStore:
         telescope : batoid.Optic
             The in-focus telescope.
         corner_detectors : dict of str to CornerDetectorInputs
-            Per-detector raw exposure and calibrations.
-        det_refcats : dict of str to (RefcatLoad or None)
-            Per-detector loaded reference catalog, or None.
+            Per-detector raw handle and calibrations.
+        refcat_handles : list
+            Reference-catalog shard handles.
+        butler : Any
+            The butler behind the raw handles, or None.
         build_detector_view : bool, optional
             Whether the cutout workers build a `DetectorView` for the
             focal-plane selection plot. (the default is True)
@@ -661,8 +660,9 @@ class CowStore:
         store.max_wcs_aniso_dev = max_wcs_aniso_dev
         store.telescope = telescope
         store.build_detector_view = build_detector_view
+        store.refcat_handles = refcat_handles
+        store.butler = butler
         store.corner_detectors = corner_detectors
-        store.det_refcats = det_refcats
         return store
 
     @classmethod
@@ -832,6 +832,38 @@ class CowStore:
 
 # Populated in the parent before the fork; workers inherit it via COW.
 _COW_STORE: CowStore = CowStore.uninitialized()
+
+
+def _reset_db_pool_after_fork() -> None:
+    """Reset the inherited DB connection pool, once per child, after fork.
+
+    The `_fork_map` initializer for pools whose workers read from the butler.
+
+    A forked child inherits the parent's live psycopg2 socket.  Under
+    ``pipetask run`` the butler behind a deferred handle is a full `Butler`,
+    and if two children use that inherited SSL connection concurrently the
+    stream corrupts::
+
+        psycopg2.OperationalError: SSL error: ssl/tls alert bad record mac
+
+    It is a race, so it is intermittent.  The triggering query is a
+    ``file_datastore_records`` lookup, which is to say a resolved ref is *not*
+    self-contained and this is not avoidable by resolving earlier.
+
+    `SqlRegistry.resetConnectionPool` exists for exactly this and is documented
+    to be called by the child immediately after the fork; `_fork_map`'s
+    ``initializer`` is that hook.
+    """
+    # getattr rather than a plain attribute read: this must not raise even if
+    # it somehow runs against an unpopulated store, since an initializer that
+    # throws costs its worker's whole unit.
+    reset = getattr(
+        getattr(getattr(_COW_STORE, "butler", None), "registry", None),
+        "resetConnectionPool",
+        None,
+    )
+    if reset is not None:
+        reset()
 
 
 def _resolve_color_log_enabled(color_log: bool | None) -> bool:

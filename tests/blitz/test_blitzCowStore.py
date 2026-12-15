@@ -77,11 +77,12 @@ def _corner_store(**overrides: Any) -> CowStore:
         telescope=_STUB_TELESCOPE,
         corner_detectors={
             "R00_SW0": CornerDetectorInputs(
-                raw="raw",
+                raw_handle="raw-handle",
                 calibs=IsrCalibs(ptc="ptc", flat="flat", linearizer="lin", crosstalk="ct"),
             )
         },
-        det_refcats={"R00_SW0": None},
+        refcat_handles=[],
+        butler=None,
     )
     kwargs.update(overrides)
     return CowStore.for_corner(**kwargs)
@@ -163,6 +164,15 @@ class TestStoreFailureModes(unittest.TestCase):
         with self.assertRaises(AttributeError):
             _COW_STORE.radial_scale_by_offsets
 
+    def testCornerStoreCarriesButlerAccess(self) -> None:
+        """A corner store carries the butler and shard handles, no refcats."""
+        _COW_STORE.adopt(_corner_store(refcat_handles=["shard"], butler="butler"))
+        self.assertEqual(_COW_STORE.refcat_handles, ["shard"])
+        self.assertEqual(_COW_STORE.butler, "butler")
+        self.assertEqual(_COW_STORE.corner_detectors["R00_SW0"].raw_handle, "raw-handle")
+        with self.assertRaises(AttributeError):
+            _COW_STORE.det_refcats
+
     def testAdoptClearsRatherThanMerges(self) -> None:
         """A `Task` instance is reused across quanta, so leftovers must go.
 
@@ -195,7 +205,7 @@ class TestStoreFailureModes(unittest.TestCase):
         The point of spelling every field out in `for_corner` / `for_fam`
         instead of forwarding ``**kwargs``.
         """
-        kwargs = dict(
+        kwargs: dict[str, Any] = dict(
             isr_task="isr",
             bkg_task="bkg",
             diam_task="diam",
@@ -210,7 +220,8 @@ class TestStoreFailureModes(unittest.TestCase):
             photo_ref_filter="lsst_r",
             telescope=_STUB_TELESCOPE,
             corner_detectors={},
-            det_refcats={},
+            refcat_handles=[],
+            butler=None,
         )  # max_fit_scatter omitted
         with self.assertRaisesRegex(TypeError, "max_fit_scatter"):
             CowStore.for_corner(**kwargs)

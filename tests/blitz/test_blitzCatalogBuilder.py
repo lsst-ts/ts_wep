@@ -942,7 +942,7 @@ class TestBuildDonutCatalog(unittest.TestCase):
             boresightRotAngle=30.0 * geom.degrees,
         )
         table = _build_donut_catalog(
-            [_result(isr_run=1.25)],
+            [_result(isr_run=1.25, raw_read_run=0.25, refcat_run=0.04)],
             [],
             [_donut()],
             [],
@@ -964,6 +964,8 @@ class TestBuildDonutCatalog(unittest.TestCase):
         det_entry = meta["det_meta"]["R00_SW0_42"]
         self.assertAlmostEqual(det_entry["astrom_scatter"].to_value(u.arcsec), 0.3)
         self.assertAlmostEqual(det_entry["isr_run"].to_value(u.s), 1.25)
+        self.assertAlmostEqual(det_entry["raw_read_run"].to_value(u.s), 0.25)
+        self.assertAlmostEqual(det_entry["refcat_run"].to_value(u.s), 0.04)
         # The Zernike domain is only useful on a catalog read back cold, which
         # is exactly the path that would drop it.
         self.assertAlmostEqual(meta["zk_r_outer"].to_value(u.m), _LSSTCAM.zk_r_outer)
@@ -971,6 +973,22 @@ class TestBuildDonutCatalog(unittest.TestCase):
         # The notes ride along, so a catalog read back cold still explains the
         # keys whose units cannot.
         self.assertIn("date", meta["notes"])
+
+    def testRefcatElapsedOnlyWhenTheCallerTimedOne(self) -> None:
+        """Only full-array mode, which times a refcat load, writes the key."""
+        corner = _build_donut_catalog([_result()], [], [_donut()], [], 42, _options())
+        self.assertNotIn("refcat_elapsed", corner.meta)
+
+        fam = _build_donut_catalog(
+            [_result()],
+            [],
+            [_donut()],
+            [],
+            42,
+            _options(),
+            timings=_CatalogTimings(refcat_elapsed=1.5),
+        )
+        self.assertAlmostEqual(fam.meta["refcat_elapsed"].to_value(u.s), 1.5)
 
     def testMetaRoundTripsWithoutAVisitInfo(self) -> None:
         """The None date is the other half of the serialization contract.

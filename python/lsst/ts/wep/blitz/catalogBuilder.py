@@ -265,7 +265,8 @@ class _CatalogTimings:
     A sibling of `_CatalogOptions`, and grouped for the same reason: six
     same-typed floats in a row is six chances for a caller to transpose two and
     get a plausible-looking table out. Every field is seconds, and every one
-    defaults to 0.0 so a caller that does not time a phase simply omits it.
+    but ``refcat_elapsed`` defaults to 0.0 so a caller that does not time a
+    phase simply omits it.
 
     The two modes measure these differently, and the difference is recorded in
     ``meta["notes"]`` rather than here: corner mode reports wall clock, while
@@ -277,8 +278,9 @@ class _CatalogTimings:
     run_elapsed : float
         The whole ``run()`` call, and so the number the others are a breakdown
         of.
-    refcat_elapsed : float
-        Reference catalog loading.
+    refcat_elapsed : float or None
+        Reference catalog loading; None, and absent from ``table.meta``, in
+        corner mode, whose workers load inside ``cutout_elapsed``.
     butler_elapsed : float
         Butler I/O total. ``butler_times`` breaks it down per dataset type.
     butler_times : dict [str, float]
@@ -291,7 +293,7 @@ class _CatalogTimings:
     """
 
     run_elapsed: float = 0.0
-    refcat_elapsed: float = 0.0
+    refcat_elapsed: float | None = None
     butler_elapsed: float = 0.0
     butler_times: dict | None = None
     cutout_elapsed: float = 0.0
@@ -635,6 +637,8 @@ def _build_donut_catalog(
             # full-array mode, "snr_rank" in corner mode, "n/a" in the modes
             # that do not pair.
             "pair_path": r.pair_path,
+            "raw_read_run": r.raw_read_run * u.s,
+            "refcat_run": r.refcat_run * u.s,
             **{key: getattr(r, key) * u.s for key in _CUTOUT_STAGE_KEYS.values()},
         }
 
@@ -844,7 +848,8 @@ def _build_donut_catalog(
     # values below; see meta["notes"].
     table.meta["mode"] = str(mode)
     table.meta["run_elapsed"] = timings.run_elapsed * u.s
-    table.meta["refcat_elapsed"] = timings.refcat_elapsed * u.s
+    if timings.refcat_elapsed is not None:
+        table.meta["refcat_elapsed"] = timings.refcat_elapsed * u.s
     table.meta["butler_elapsed"] = timings.butler_elapsed * u.s
     table.meta["butler_times"] = {key: value * u.s for key, value in (timings.butler_times or {}).items()}
     table.meta["cutout_elapsed"] = timings.cutout_elapsed * u.s

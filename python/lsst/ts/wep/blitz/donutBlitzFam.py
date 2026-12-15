@@ -28,7 +28,7 @@ pair** -- one quantum per ``group``.
 To be frugal with memory, the task avoids loading the entire focal plane at
 once.  So here the parent resolves *deferred* handles only and each forked
 worker does its own butler I/O, frees the pixels, and fits.  See `famPipeline`
-for the worker and for why children must reset the DB connection pool.
+for the worker.
 """
 
 __all__ = [
@@ -72,7 +72,7 @@ from .blitzDetect import BlitzDetectTask
 from .catalogBuilder import _build_donut_catalog, _CatalogOptions, _CatalogTimings
 from .cutDonutStamps import CutDonutStampsTask
 from .dataStructures import FamDetectorResult
-from .famPipeline import _fam_detector_worker, _fam_pool_initializer
+from .famPipeline import _fam_detector_worker
 from .forkPool import _dump_stacks_on_hang, _fork_map
 from .lsstCam import _LSSTCAM
 from .measureDonutCandidates import MeasureDonutCandidatesTask
@@ -85,6 +85,7 @@ from .utils import (
     CowStore,
     FamDetectorInputs,
     _colorize,
+    _reset_db_pool_after_fork,
     _resolve_color_log_enabled,
     _rot_tel_pos_rad,
 )
@@ -118,13 +119,10 @@ _REFCAT_HTM_LEVEL = 7
 # Pipeline stages reported per detector and aggregated over them, in the order
 # they run: the shared cutout stages, spliced in from `_CUTOUT_STAGE_KEYS` so
 # this and corner mode cannot disagree about them, wrapped in the four this
-# task adds. `dispatch` and `io` have no corner-mode counterpart: a FAM worker
-# waits for a pool slot and then does its own butler reads, where corner mode's
-# parent has already loaded every pixel before it forks. `fit` likewise,
-# because FAM fits inside the same worker rather than in a second pool the
-# parent summarizes separately. `refcat` is per detector rather than per
-# exposure -- one load covers both sides of focus -- so it sits outside the
-# spliced-in cutout stages.
+# task adds. `fit` has no corner-mode counterpart, because FAM fits inside the
+# same worker rather than in a second pool the parent summarizes separately.
+# `refcat` is per detector rather than per exposure -- one load covers both
+# sides of focus -- so it sits outside the spliced-in cutout stages.
 _STAGE_KEYS = (
     "dispatch",
     "io",
@@ -1221,7 +1219,7 @@ class DonutBlitzFamTask(pipeBase.PipelineTask):
                 # `QuantumContext` does not expose its butler, but a resolved
                 # deferred handle does -- and the fork pool initializer needs
                 # it to reset the inherited connection pool. See
-                # `_fam_pool_initializer`.
+                # `_reset_db_pool_after_fork`.
                 butler=getattr(raw_handles[det_ids[0]][extra_exp], "butler", None),
             )
         )
@@ -1255,19 +1253,19 @@ class DonutBlitzFamTask(pipeBase.PipelineTask):
         else:
             n_workers = min(num_cores, len(det_ids))
             self.log.info("Forking %d worker(s) over %d detector(s)", n_workers, len(det_ids))
-            # Unlike corner mode's pools these workers read from the butler,
-            # so the initializer is mandatory, not defensive: children sharing
-            # the parent's inherited psycopg2 SSL socket corrupt it. One fork
-            # per detector with at most n_workers alive, so at most n_workers
-            # detectors' pixels are resident at once. _fork_map ensures that
-            # one killed worker does not take down the entire pool/quantum.
+            # These workers read from the butler, so the initializer is
+            # mandatory, not defensive: children sharing the parent's inherited
+            # psycopg2 SSL socket corrupt it. One fork per detector with at
+            # most n_workers alive, so at most n_workers detectors' pixels are
+            # resident at once. _fork_map ensures that one killed worker does
+            # not take down the entire pool/quantum.
             t_dispatch = time.time()
             with _dump_stacks_on_hang(self.config.hangTimeout, "FAM detector pool", self.log):
                 results, deaths = _fork_map(
                     _fam_detector_worker,
                     [(d, t_dispatch) for d in det_ids],
                     n_workers,
-                    initializer=_fam_pool_initializer,
+                    initializer=_reset_db_pool_after_fork,
                     unit_timeout=self.config.unitTimeout,
                 )
             for unit, reason in deaths:

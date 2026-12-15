@@ -313,6 +313,9 @@ class CutoutResult:
     dispatch_to_arrival : float, optional
         Dispatch-to-arrival latency of the work unit, set in corner mode
         only.
+    raw_read_run, refcat_run : float, optional
+        The corner-mode worker's raw read and refcat load; NaN in full-array
+        mode.
     view : DetectorView or None, optional
         The binned image and overlay sources for the focal-plane plot, or
         None where not built.
@@ -353,6 +356,8 @@ class CutoutResult:
     # Dispatch-to-arrival latency of the work unit that produced this, set by
     # the corner-mode pool entry point only.
     dispatch_to_arrival: float = float("nan")
+    raw_read_run: float = float("nan")
+    refcat_run: float = float("nan")
     # The binned image and overlay sources the focal-plane selection plot
     # draws, or None where they were not built. Defaulted so the two
     # classmethods below, which both construct results for detectors that
@@ -411,7 +416,7 @@ class CutoutResult:
         )
 
     @classmethod
-    def dead(cls, det_name: str, reason: str) -> CutoutResult:
+    def dead(cls, det_name: str, reason: str, selection_source: str = "worker_died") -> CutoutResult:
         """Stand-in for a detector whose worker was killed outright.
 
         `_cutout_one_exposure` reports its own failures in ``wcs_refit_error``
@@ -430,13 +435,15 @@ class CutoutResult:
         det_name : `str`
             Detector whose worker died.
         reason : `str`
-            Cause, from `_fork_map`'s `_WorkerDeath`.
+            Cause, from `_fork_map`'s `_WorkerDeath` or a failed raw read.
+        selection_source : `str`, optional
+            Set to ``"raw_read_failed"`` for a raw that could not be read.
 
         Returns
         -------
         CutoutResult
-            A result with empty catalogs, every timing NaN, and
-            ``selection_source="worker_died"``.
+            A result with empty catalogs, every timing NaN, and the given
+            ``selection_source``.
         """
         return cls(
             det_name=det_name,
@@ -450,9 +457,9 @@ class CutoutResult:
             catalog_select_run=float("nan"),
             stamp_cut_run=float("nan"),
             scatter_arcsec=None,
-            wcs_refit_error=f"worker died: {reason}",
+            wcs_refit_error=f"worker died: {reason}" if selection_source == "worker_died" else reason,
             cat_select_error="",
-            selection_source="worker_died",
+            selection_source=selection_source,
             # Unknown: the orientation is read off the post-ISR exposure, which
             # this worker never got far enough to produce.
             n_quarter=0,
@@ -789,8 +796,7 @@ class FamDetectorResult:
     full-array worker fuses cutting, pairing and fitting into one work unit, so
     everything the parent needs about that detector has to come back through
     here.  Corner mode has no counterpart -- its work unit ends at the
-    `CutoutResult`, and the fields below it would carry are parent-side locals
-    in `DonutBlitzCornerTask.run` instead.
+    `CutoutResult`.
 
     Every ``*_run`` field is seconds and per *detector*, and NaN means the
     worker never reached that phase.  ``refcat_run`` in particular is not per
