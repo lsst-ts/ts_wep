@@ -1,0 +1,7 @@
+Change the blitz corner Zernike output to a ``donutBlitzZernikes`` dataset
+written as a flattened plain-table ``ArrowAstropy`` (parquet) product, so a
+consumer can read the donut radius and other metadata from the parquet footer
+without materializing the table. The per-corner donut radius is now recorded in
+the table metadata, and a corner with no fittable donuts emits an empty table so
+downstream processing sees it was handled instead of waiting on a dataset that
+never arrives.

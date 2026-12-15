@@ -23,7 +23,6 @@
 
 from __future__ import annotations
 
-import os
 import tempfile
 import unittest
 from collections.abc import Iterator, Sequence
@@ -31,13 +30,13 @@ from typing import Any
 
 import astropy.units as u
 import numpy as np
-from astropy.table import QTable
+from astropy.table import QTable, Table
 
 from lsst.ts.wep.blitz.catalogBuilder import _build_donut_catalog, _CatalogOptions
 from lsst.ts.wep.blitz.dataStructures import Donut, WfDonutResult, WfGroupResult
 from lsst.ts.wep.blitz.donutBlitzCorner import DonutBlitzCornerConfig, DonutBlitzCornerConnections
 from lsst.ts.wep.blitz.utils import _ZK_JMAX
-from lsst.ts.wep.blitz.zernikesTable import build_zernikes_tables
+from lsst.ts.wep.blitz.zernikesTable import build_empty_zernikes_table, build_zernikes_tables
 from lsst.ts.wep.task.combineZernikesSigmaClipTask import CombineZernikesSigmaClipTask
 
 from test_blitzCatalogBuilder import _result
@@ -184,7 +183,7 @@ def _catalog(
     )
 
 
-def _build(catalog: QTable, mode: str = "paired", **overrides: Any) -> dict[int, QTable]:
+def _build(catalog: QTable, mode: str = "paired", **overrides: Any) -> dict[int, Table]:
     """Run the builder with the defaults these tests share."""
     kwargs: dict[str, Any] = dict(
         noll_indices=_NOLL,
@@ -220,21 +219,18 @@ def _full_corner_groups() -> tuple[dict[str, list[Donut]], list[Donut]]:
     return {"R00": extra + intra}, []
 
 
-def _data_rows(table: QTable) -> QTable:
+def _data_rows(table: Table) -> Table:
     return table[table["label"] != "average"]
 
 
-def _xy(row: Any, column: str, unit: u.UnitBase) -> tuple[float, float]:
-    """One structured (x, y) cell as a plain float pair.
+def _xy(row: Any, column: str) -> tuple[float, float]:
+    """One flattened (x, y) position as a plain float pair.
 
-    ``float()`` on a dimensional Quantity raises, so the unit has to be
-    stripped explicitly rather than relying on a bare cast.
+    The position lives in two scalar columns ``{column}_x`` / ``{column}_y``
+    (the structured dtype was flattened so the table serializes through
+    parquet); values are already in the column's native unit.
     """
-    cell = row[column]
-    return (
-        float(cell["x"].to_value(unit)),
-        float(cell["y"].to_value(unit)),
-    )
+    return (float(row[f"{column}_x"]), float(row[f"{column}_y"]))
 
 
 class TestSchema(unittest.TestCase):
@@ -279,19 +275,18 @@ class TestSchema(unittest.TestCase):
                 self.assertNotIn(f"{side}_{metric}", self.table.colnames)
 
     def testColumnUnits(self) -> None:
-        self.assertEqual(self.table["intra_field"].unit, u.deg)
-        self.assertEqual(self.table["extra_field"].unit, u.deg)
-        self.assertEqual(self.table["intra_centroid"].unit, u.pixel)
-        self.assertEqual(self.table["extra_centroid"].unit, u.pixel)
+        for side in ("intra", "extra"):
+            self.assertEqual(self.table[f"{side}_field_x"].unit, u.deg)
+            self.assertEqual(self.table[f"{side}_field_y"].unit, u.deg)
+            self.assertEqual(self.table[f"{side}_centroid_x"].unit, u.pixel)
+            self.assertEqual(self.table[f"{side}_centroid_y"].unit, u.pixel)
         for j in _NOLL:
             self.assertEqual(self.table[f"Z{j}_deviation"].unit, u.nm)
 
     def testDeviationsAreCatalogMicronsInNanometers(self) -> None:
         table = _build(_catalog(*_paired_groups(), zk_um=2.5))[191]
         for j in _NOLL:
-            self.assertAlmostEqual(
-                float(_data_rows(table)[f"Z{j}_deviation"][0].to_value(u.nm)), 2500.0, places=3
-            )
+            self.assertAlmostEqual(float(_data_rows(table)[f"Z{j}_deviation"][0]), 2500.0, places=3)
 
 
 class TestFieldAngleConvention(unittest.TestCase):
@@ -310,11 +305,11 @@ class TestFieldAngleConvention(unittest.TestCase):
         table = _build(_catalog(groups, unmatched))[191]
         row = _data_rows(table)[0]
         # Donut A: donut_id 1, so thx_ccs=0.01 rad, thy_ccs=0.02 rad.
-        x, y = _xy(row, "extra_field", u.deg)
+        x, y = _xy(row, "extra_field")
         self.assertAlmostEqual(x, np.degrees(0.02), places=4)
         self.assertAlmostEqual(y, np.degrees(0.01), places=4)
         # Donut P: donut_id 11.
-        x, y = _xy(row, "intra_field", u.deg)
+        x, y = _xy(row, "intra_field")
         self.assertAlmostEqual(x, np.degrees(0.02 * 11), places=4)
         self.assertAlmostEqual(y, np.degrees(0.01 * 11), places=4)
 
@@ -324,8 +319,8 @@ class TestFieldAngleConvention(unittest.TestCase):
         row = _data_rows(_build(_catalog(groups, unmatched))[191])[0]
         self.assertEqual(str(row["extra_donut_id"]), "1")
         self.assertEqual(str(row["intra_donut_id"]), "11")
-        self.assertAlmostEqual(_xy(row, "extra_centroid", u.pixel)[0], 101.0, places=4)
-        self.assertAlmostEqual(_xy(row, "intra_centroid", u.pixel)[0], 111.0, places=4)
+        self.assertAlmostEqual(_xy(row, "extra_centroid")[0], 101.0, places=4)
+        self.assertAlmostEqual(_xy(row, "intra_centroid")[0], 111.0, places=4)
         self.assertAlmostEqual(float(row["extra_sn"]), _EXTRA_SNR[1], places=3)
         self.assertAlmostEqual(float(row["intra_sn"]), _INTRA_SNR[11], places=3)
 
@@ -369,9 +364,9 @@ class TestModeRowSemantics(unittest.TestCase):
         for row in rows:
             self.assertEqual(str(row["extra_donut_id"]), "")
             self.assertEqual(str(row["intra_donut_id"]), "")
-            self.assertTrue(np.isnan(_xy(row, "extra_field", u.deg)[0]))
+            self.assertTrue(np.isnan(_xy(row, "extra_field")[0]))
             for j in _NOLL:
-                self.assertFalse(np.isnan(float(row[f"Z{j}_deviation"].to_value(u.nm))))
+                self.assertFalse(np.isnan(float(row[f"Z{j}_deviation"])))
 
     def testFullCorner(self) -> None:
         """A five-donut joint fit is ONE row, not five."""
@@ -385,7 +380,7 @@ class TestModeRowSemantics(unittest.TestCase):
         for side in ("intra", "extra"):
             self.assertEqual(str(row[f"{side}_donut_id"]), "")
         for j in _NOLL:
-            self.assertFalse(np.isnan(float(row[f"Z{j}_deviation"].to_value(u.nm))))
+            self.assertFalse(np.isnan(float(row[f"Z{j}_deviation"])))
 
     def testGroupDedupeAcrossModes(self) -> None:
         """Row count tracks group count, never donut count."""
@@ -412,8 +407,8 @@ class TestModeRowSemantics(unittest.TestCase):
         row = _data_rows(table)[0]
         self.assertEqual(str(row["extra_donut_id"]), "1")
         self.assertEqual(str(row["intra_donut_id"]), "11")
-        self.assertFalse(np.isnan(_xy(row, "extra_field", u.deg)[0]))
-        self.assertFalse(np.isnan(_xy(row, "intra_field", u.deg)[0]))
+        self.assertFalse(np.isnan(_xy(row, "extra_field")[0]))
+        self.assertFalse(np.isnan(_xy(row, "intra_field")[0]))
 
     def testSurplusDonutsProduceNoRow(self) -> None:
         """A donut no fit consumed has group_id "" and is skipped."""
@@ -431,8 +426,8 @@ class TestFitFailures(unittest.TestCase):
         table = _build(_catalog(groups, unmatched, success={"R00_2_12": False}))[191]
         rows = _data_rows(table)
         for j in _NOLL:
-            self.assertFalse(np.isnan(float(rows[f"Z{j}_deviation"][0].to_value(u.nm))))
-            self.assertTrue(np.isnan(float(rows[f"Z{j}_deviation"][1].to_value(u.nm))))
+            self.assertFalse(np.isnan(float(rows[f"Z{j}_deviation"][0])))
+            self.assertTrue(np.isnan(float(rows[f"Z{j}_deviation"][1])))
 
     def testAllFailedStillHasAverageRow(self) -> None:
         """The consumer indexes [0] into the match, so it must exist."""
@@ -474,7 +469,7 @@ class TestBlurClip(unittest.TestCase):
         self.assertEqual(table.meta["estimatorInfo"]["blur_clipped"], [False])
         average = table[table["label"] == "average"][0]
         for j in _NOLL:
-            self.assertAlmostEqual(float(average[f"Z{j}_deviation"].to_value(u.nm)), 3000.0, places=3)
+            self.assertAlmostEqual(float(average[f"Z{j}_deviation"]), 3000.0, places=3)
 
     def testThresholdIsConfigurable(self) -> None:
         """Raising the threshold past the row count skips the clip.
@@ -501,7 +496,7 @@ class TestBlurClip(unittest.TestCase):
         # without discarding the configured combine.
         for table in (ran, skipped):
             average = table[table["label"] == "average"][0]
-            self.assertAlmostEqual(float(average["Z4_deviation"].to_value(u.nm)), 1500.0, places=3)
+            self.assertAlmostEqual(float(average["Z4_deviation"]), 1500.0, places=3)
 
     def testTwoSamplesCannotBeClipped(self) -> None:
         """Why the default threshold is 3.
@@ -530,19 +525,24 @@ class TestConsumerContract(unittest.TestCase):
     column list and reject it if empty, select the average row and index [0],
     then convert every column to microns. These are the failure modes
     that would otherwise only surface in production.
+
+    The table is a plain `Table`, so a cell carries no unit; the column's
+    ``.unit`` supplies it. Reading ``value * table[col].unit`` is the access
+    pattern downstream consumers must adopt in place of the old
+    ``cell.to(u.um)`` (which only worked on a `QTable`'s `Quantity` columns).
     """
 
     @staticmethod
-    def _read(table: QTable, pattern: str = "deviation_columns") -> np.ndarray:
+    def _read(table: Table, pattern: str = "deviation_columns") -> np.ndarray:
         """The consumer, reproduced."""
         table.meta["noll_indices"]
         z_columns = table.meta[pattern]
         if len(z_columns) == 0:
             raise ValueError(f"No zernike columns found for {pattern}.")
         average_row = table[table["label"] == "average"][0]
-        return np.array([average_row[col].to(u.um).value for col in z_columns])
+        return np.array([(average_row[col] * table[col].unit).to_value(u.um) for col in z_columns])
 
-    def _all_mode_tables(self) -> Iterator[tuple[str, QTable]]:
+    def _all_mode_tables(self) -> Iterator[tuple[str, Table]]:
         for mode, (groups, unmatched) in (
             ("paired", _paired_groups()),
             ("unpaired", _unpaired_groups()),
@@ -583,29 +583,50 @@ class TestConsumerContract(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self._read(table, pattern)
 
-    def testIsQTableWithQuantityColumns(self) -> None:
-        """A plain Table loses .to(), breaking the consumer's last line."""
-        groups, unmatched = _paired_groups()
-        table = _build(_catalog(groups, unmatched))[191]
-        self.assertIsInstance(table, QTable)
-        for j in _NOLL:
-            self.assertIsInstance(table[f"Z{j}_deviation"], u.Quantity)
+    def testIsPlainTableWithUnitColumns(self) -> None:
+        """A plain Table (not QTable) with units carried on the columns.
 
-    def testSurvivesSerializationRoundTrip(self) -> None:
-        """The contract must hold as read back, not merely as built.
-
-        ECSV, since that is what the ``AstropyQTable`` storage class persists
-        through -- and it is what carries the structured ``*_field`` columns,
-        which parquet cannot represent. `CalcZernikesTask`'s own ``zernikes``
-        has the same columns and persists the same way.
+        This is what lets the table serialize under ``ArrowAstropy``: parquet
+        rejects the `Quantity` columns a `QTable` carries. Cells are bare
+        floats; the unit lives on ``column.unit``.
         """
         groups, unmatched = _paired_groups()
         table = _build(_catalog(groups, unmatched))[191]
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "zernikes.ecsv")
-            table.write(path, format="ascii.ecsv")
-            restored = QTable.read(path, format="ascii.ecsv")
+        self.assertIsInstance(table, Table)
+        self.assertNotIsInstance(table, QTable)
+        for j in _NOLL:
+            self.assertEqual(table[f"Z{j}_deviation"].unit, u.nm)
+            self.assertNotIsInstance(table[f"Z{j}_deviation"][0], u.Quantity)
 
+    def testSurvivesButlerRoundTrip(self) -> None:
+        """The contract must hold as read back through the butler.
+
+        The table is written under the ``ArrowAstropy`` storage class
+        (parquet). The flattened scalar schema is what makes that possible --
+        the structured ``(x, y)`` columns the canonical schema uses cannot be
+        serialized to parquet. ``table.meta`` is stripped on read unless the
+        consumer opts out with ``strip_astropy_meta_yaml=False``, so that is
+        part of the contract downstream readers must honor.
+        """
+        from lsst.daf.butler import Butler, DatasetType
+
+        groups, unmatched = _paired_groups()
+        table = _build(_catalog(groups, unmatched))[191]
+        with tempfile.TemporaryDirectory() as repo:
+            Butler.makeRepo(repo)
+            butler = Butler(repo, writeable=True)
+            dataset_type = DatasetType(
+                "donutBlitzZernikes",
+                dimensions=[],
+                storageClass="ArrowAstropy",
+                universe=butler.dimensions,
+            )
+            butler.registry.registerDatasetType(dataset_type)
+            butler.registry.registerRun("test")
+            ref = butler.put(table, dataset_type, dataId={}, run="test")
+            restored = butler.get(ref, parameters={"strip_astropy_meta_yaml": False})
+
+        self.assertIsInstance(restored, Table)
         values = self._read(restored)
         np.testing.assert_allclose(values, 1.0, rtol=1e-5)
         self.assertEqual(restored.meta["deviation_columns"], table.meta["deviation_columns"])
@@ -613,7 +634,9 @@ class TestConsumerContract(unittest.TestCase):
         # misconfigured consumer raise rather than KeyError.
         self.assertEqual(restored.meta["opd_columns"], [])
         self.assertEqual(restored.meta["intrinsic_columns"], [])
-        self.assertEqual(restored["intra_field"].unit, u.deg)
+        self.assertEqual(restored["intra_field_x"].unit, u.deg)
+        # The donut radius rode through in the per-side metadata (goal 1).
+        self.assertIn("donut_radius", restored.meta["extra"])
 
     def testMetadataIdentifiesTheCorner(self) -> None:
         groups, unmatched = _paired_groups()
@@ -640,8 +663,8 @@ class TestTaskWiring(unittest.TestCase):
         connections = DonutBlitzCornerConnections(config=config)
         self.assertIn("zernikes", connections.outputs)
         zernikes = connections.zernikes
-        self.assertEqual(zernikes.name, "zernikes")
-        self.assertEqual(zernikes.storageClass, "AstropyQTable")
+        self.assertEqual(zernikes.name, "donutBlitzZernikes")
+        self.assertEqual(zernikes.storageClass, "ArrowAstropy")
         self.assertEqual(set(zernikes.dimensions), {"visit", "detector", "instrument"})
         # Load-bearing: a visit-dimensioned quantum gets a predicted ref per
         # corner detector and fills only the extra-focal ones.
@@ -700,6 +723,56 @@ class TestEmptyInputs(unittest.TestCase):
         self.assertEqual(sorted(table), [191])
         self.assertEqual(table[191].meta["extra"], {})
         self.assertEqual(table[191].meta["intra"]["det_name"], "R00_SW1")
+
+
+class TestEmptyTable(unittest.TestCase):
+    """The empty table written for a corner that produced no fit."""
+
+    def setUp(self) -> None:
+        self.table = build_empty_zernikes_table(
+            _NOLL,
+            {"extra": "R00_SW0", "intra": "R00_SW1"},
+            visit_id=_VISIT,
+            cam_name="LSSTCam",
+            band="r",
+        )
+
+    def testOnlyAverageRowMarkedUnused(self) -> None:
+        """One all-NaN average row, flagged unused -- the skip signal."""
+        self.assertEqual(list(self.table["label"]), ["average"])
+        avg = self.table[self.table["label"] == "average"][0]
+        self.assertFalse(bool(avg["used"]))
+        for j in _NOLL:
+            self.assertTrue(np.isnan(avg[f"Z{j}_deviation"]))
+
+    def testSchemaMatchesPopulatedTable(self) -> None:
+        """Same columns as a real table, so a reader sees no difference."""
+        groups, unmatched = _paired_groups()
+        populated = _build(_catalog(groups, unmatched))[191]
+        self.assertEqual(self.table.colnames, populated.colnames)
+
+    def testPerSideMetadataPopulatedWithoutRadius(self) -> None:
+        """Per-side metadata is filled in from the covered corner and visit.
+
+        The ``det_name``, ``visit`` and ``band`` are known for the corner even
+        with no donuts; only ``donut_radius`` is absent, since there is no
+        donut to measure one from.
+        """
+        self.assertEqual(self.table.meta["cam_name"], "LSSTCam")
+        self.assertEqual(self.table.meta["noll_indices"], list(_NOLL))
+        self.assertEqual(self.table.meta["deviation_columns"], [f"Z{j}_deviation" for j in _NOLL])
+        self.assertEqual(self.table.meta["extra"]["det_name"], "R00_SW0")
+        self.assertEqual(self.table.meta["intra"]["det_name"], "R00_SW1")
+        self.assertEqual(self.table.meta["extra"]["visit"], _VISIT)
+        self.assertEqual(self.table.meta["extra"]["band"], "r")
+        self.assertNotIn("donut_radius", self.table.meta["extra"])
+        self.assertNotIn("donut_radius", self.table.meta["intra"])
+
+    def testEstimatorInfoIsEmpty(self) -> None:
+        info = self.table.meta["estimatorInfo"]
+        self.assertEqual(info["fwhm"], [])
+        self.assertEqual(info["fit_success"], [])
+        self.assertEqual(info["blur_clipped"], [])
 
 
 if __name__ == "__main__":

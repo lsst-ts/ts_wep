@@ -53,6 +53,14 @@ CORNER_PAIRS = {
     "R40": ("R40_SW0", "R40_SW1"),
     "R44": ("R44_SW0", "R44_SW1"),
 }
+# Extra-focal (SW0) detector id -> corner, so a consumer with only a corner's
+# SW0 det id (e.g. an empty-table output ref) can recover the corner and, via
+# CORNER_PAIRS, both detector names. Derived rather than re-hardcoded: the
+# corner names (R00 < R04 < R40 < R44) and the SW0 det ids (191 < 195 < 199 <
+# 203) run in the same raft-raster order, so zipping the two sorted sequences
+# pairs each corner with its own SW0 id -- no new literals, and it tracks
+# _EXTRA_FOCAL_DET_IDS and CORNER_PAIRS automatically.
+CORNER_BY_SW0_DET_ID = dict(zip(sorted(_EXTRA_FOCAL_DET_IDS), sorted(CORNER_PAIRS)))
 CORNER_DET_NAMES = frozenset(s for sw0, sw1 in CORNER_PAIRS.values() for s in (sw0, sw1))
 # Detector name -> corner, derived from CORNER_PAIRS rather than re-encoded.
 CORNER_BY_DET_NAME = {s: corner for corner, pair in CORNER_PAIRS.items() for s in pair}
