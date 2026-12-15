@@ -1,2 +1,0 @@
-Use DonutDetectDiameterTask instead of DonutSizeCorrelator to estimate
-donut_radius in addVisitInfoToCatTable, roughly halving its runtime.

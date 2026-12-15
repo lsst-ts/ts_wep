@@ -17,6 +17,16 @@ Version History
 
 .. towncrier release notes start
 
+v18.2.1 (2026-12-14)
+====================
+
+Performance Enhancement
+-----------------------
+
+- Use DonutDetectDiameterTask instead of DonutSizeCorrelator to estimate
+  donut_radius in addVisitInfoToCatTable, roughly halving its runtime. (`OBS-2025 <https://rubinobs.atlassian.net//browse/OBS-2025>`_)
+
+
 v18.2.0 (2026-12-10)
 ====================
 
