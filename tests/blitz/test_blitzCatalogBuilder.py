@@ -110,7 +110,6 @@ def _result(det_name: str = "R00_SW0", rejected: Sequence[Donut] = (), **overrid
         isr_run=0.0,
         bkg_run=0.0,
         diam_run=0.0,
-        detect_run=0.0,
         wcs_refit_run=0.0,
         catalog_select_run=0.0,
         stamp_cut_run=0.0,

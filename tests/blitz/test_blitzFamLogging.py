@@ -67,7 +67,6 @@ def _cutout_result(visit_id: int, n_donuts: int = 3, scatter: float = 0.6, base:
         isr_run=base,
         bkg_run=base / 2,
         diam_run=base / 4,
-        detect_run=base / 10,
         wcs_refit_run=base / 5,
         catalog_select_run=base / 20,
         stamp_cut_run=base / 40,
@@ -169,7 +168,7 @@ class TestStageTimes(unittest.TestCase):
     def testNoResultsGivesNaNNotZero(self) -> None:
         """A detector that never cut anything is absent, not instantaneous."""
         stages = _detector_stage_times(_worker_result(with_results=False))
-        for key in ("isr", "bkg", "diam", "detect", "astrom", "select", "cut"):
+        for key in ("isr", "bkg", "diam", "astrom", "select", "cut"):
             self.assertTrue(np.isnan(stages[key]), key)
 
     def testOneExposureNotReachingAStageIsNaN(self) -> None:

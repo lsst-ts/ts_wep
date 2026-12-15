@@ -232,7 +232,7 @@ def _field_distance_grid(
 def _detector_view(
     post_isr: Exposure,
     refcat: QTable | None,
-    blitz_detections: QTable | None,
+    detections: QTable | None,
     selections: QTable | None,
 ) -> DetectorView:
     """Bundle one detector's binned pixels and overlay sources for the plot.
@@ -252,7 +252,7 @@ def _detector_view(
         The reference catalog consulted for this detector, or None off the
         refcat path (kept None so an empty overlay does not imply a
         consulted catalog).
-    blitz_detections : QTable or None
+    detections : QTable or None
         The blitz detections for this detector.
     selections : QTable or None
         The sources the donut selector kept.
@@ -274,7 +274,7 @@ def _detector_view(
         # The refcat is None off the refcat path, and `_source_set` keeps it
         # that way -- an empty overlay would imply a catalog was consulted.
         refcat=_source_set(refcat, "photo_mag"),
-        detections=_source_set(blitz_detections, ""),
+        detections=_source_set(detections, ""),
         selections=_source_set(selections, "photo_mag"),
         field_dist=_field_distance_grid(post_isr.getDetector(), bbox, _VIEW_BINNING, image.shape),
         # Off the live subtask config, not the class default: corner mode
@@ -354,36 +354,39 @@ def _cutout_one_exposure(
     bkg_task = _COW_STORE.bkg_task
     bkg_task.run(exposure=post_isr)
 
-    # --- detect diameter ---
+    # --- detect donuts and diameter ---
     t2 = time.perf_counter()
     diam_task = _COW_STORE.diam_task
     diam_result = diam_task.run(post_isr)
     donut_diameter = diam_result.diameter
     donut_radius = _resolve_donut_radius(donut_diameter / 2 if donut_diameter is not None else None)
 
-    # --- blitz detection ---
-    t3 = time.perf_counter()
-    detect_task = _COW_STORE.detect_task
-    blitz_detections = detect_task.run(post_isr, donut_radius=donut_radius).detections
+    # The one detection list: the WCS refit's sources, the fallback selection's
+    # input and the overlay's detections.  Cut to the columns those read, with
+    # the id under the name `Donut.donut_id` is built from.  The rest stay
+    # behind -- the diameter task's `snr` in particular is a matched-filter
+    # score, not the stamp SNR `MeasureDonutCandidatesTask` writes under the
+    # same name.
+    detections = diam_result.detections[["id", "centroid_x", "centroid_y"]]
+    detections.rename_column("id", "donut_id")
 
-    if len(blitz_detections) == 0:
+    if len(detections) == 0:
         result = CutoutResult.no_detections(
             det_name=det_name,
             n_quarter=n_quarter,
             isr_run=t1 - t0,
             bkg_run=t2 - t1,
-            diam_run=t3 - t2,
-            detect_run=time.perf_counter() - t3,
+            diam_run=time.perf_counter() - t2,
         )
         # Built even here: a detector that detected nothing is the one a reader
         # most wants to see the image of. No selection ran, so only the image
         # and the (empty) detections are meaningful.
         if _COW_STORE.build_detector_view:
-            result.view = _detector_view(post_isr, None, blitz_detections, None)
+            result.view = _detector_view(post_isr, None, detections, None)
         return result
 
     # --- astrometry ---
-    t4 = time.perf_counter()
+    t3 = time.perf_counter()
     astrom_task = _COW_STORE.astrom_task
     detector = post_isr.getDetector()
     scatter_arcsec = None
@@ -401,12 +404,7 @@ def _cutout_one_exposure(
         try:
             astrom_result = astrom_task.solve(
                 exposure=post_isr,
-                # The diameter task's peaks rather than the blitz detections:
-                # the matcher needs a pure source list, and these have already
-                # passed its likeness and matched-filter cuts where
-                # `BlitzDetectTask` returns every local maximum of its
-                # correlation map.
-                sourceCat=_build_afw_source_cat(diam_result.detections, camera_wcs),
+                sourceCat=_build_afw_source_cat(detections, camera_wcs),
                 load_result=refcat_load_result,
             )
         except Exception as exc:
@@ -452,8 +450,8 @@ def _cutout_one_exposure(
             post_isr.setWcs(camera_wcs)
 
     # --- catalog selection ---
-    t5 = time.perf_counter()
-    selections = blitz_detections
+    t4 = time.perf_counter()
+    selections = detections
     refcat = None
     cat_err = ""
     selection_source = None
@@ -502,15 +500,15 @@ def _cutout_one_exposure(
         # Every table reaching `CutDonutStampsTask` carries the
         # refcat-provenance columns, so that a blitz-path donut is a row with
         # NaN values rather than a row the consumer has to test the schema for.
-        # Both branches below derive `selections` from `blitz_detections` --
+        # Both branches below derive `selections` from `detections` --
         # the selector returns a row subset, and the failure branch an empty
         # slice -- so filling them here covers both.  Mutating in place is
-        # safe: `blitz_detections` is built fresh per detector, and this path
+        # safe: `detections` is built fresh per detector, and this path
         # is the only one that reads it again.
         for column in _REFCAT_COLUMNS:
-            blitz_detections[column] = np.full(len(blitz_detections), np.nan)
+            detections[column] = np.full(len(detections), np.nan)
         try:
-            selections = select_task.run(blitz_detections, detector, "").sourceCat
+            selections = select_task.run(detections, detector, "").sourceCat
             selection_source = "blitz_selected"
         except Exception as exc:
             cat_err = cat_err or str(exc)
@@ -519,12 +517,12 @@ def _cutout_one_exposure(
                 det_name,
                 exc,
             )
-            selections = blitz_detections[:0]  # empty; flows through to empty catalog
+            selections = detections[:0]  # empty; flows through to empty catalog
             selection_source = "blitz_failed"
     _log.info("Donut selection path: %s (%d sources)", selection_source, len(selections))
 
     # --- stamp cutting ---
-    t6 = time.perf_counter()
+    t5 = time.perf_counter()
     measure_task = _COW_STORE.measure_task
     candidates = measure_task.run(
         post_isr,
@@ -534,7 +532,7 @@ def _cutout_one_exposure(
     cut_task = _COW_STORE.cut_task
     cut_result = cut_task.run(post_isr, candidates, refcat, donut_radius=donut_radius)
 
-    t7 = time.perf_counter()
+    t6 = time.perf_counter()
 
     return CutoutResult(
         det_name=det_name,
@@ -543,10 +541,9 @@ def _cutout_one_exposure(
         isr_run=t1 - t0,
         bkg_run=t2 - t1,
         diam_run=t3 - t2,
-        detect_run=t4 - t3,
-        wcs_refit_run=t5 - t4,
-        catalog_select_run=t6 - t5,
-        stamp_cut_run=t7 - t6,
+        wcs_refit_run=t4 - t3,
+        catalog_select_run=t5 - t4,
+        stamp_cut_run=t6 - t5,
         scatter_arcsec=scatter_arcsec,
         wcs_refit_error=wcs_err,
         cat_select_error=cat_err,
@@ -557,7 +554,7 @@ def _cutout_one_exposure(
         # `refcat` is None wherever the refcat path did not produce a
         # selection, which is what makes that overlay absent rather than empty.
         view=(
-            _detector_view(post_isr, refcat, blitz_detections, selections)
+            _detector_view(post_isr, refcat, detections, selections)
             if _COW_STORE.build_detector_view
             else None
         ),

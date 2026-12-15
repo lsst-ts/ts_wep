@@ -57,7 +57,6 @@ from lsst.ts.wep.task.donutDetectDiameterTask import DonutDetectDiameterTask
 from lsst.ts.wep.task.donutSourceSelectorTask import DonutSourceSelectorTask
 from lsst.utils.timer import timeMethod
 
-from .blitzDetect import BlitzDetectTask
 from .catalogBuilder import (
     _build_detector_image_table,
     _build_donut_catalog,
@@ -349,10 +348,6 @@ class DonutBlitzCornerConfig(
         target=DonutDetectDiameterTask,
         doc="Donut diameter detection subtask.",
     )
-    blitzDetect: pexConfig.ConfigurableField = pexConfig.ConfigurableField(
-        target=BlitzDetectTask,
-        doc=("Blitz donut detection subtask run on each corner wavefront sensor exposure."),
-    )
     astrometry: pexConfig.ConfigurableField = pexConfig.ConfigurableField(
         target=AstrometryTask,
         doc="Astrometry subtask for WCS fitting.",
@@ -590,7 +585,9 @@ class DonutBlitzCornerConfig(
 
         # Configured to support astrometric matching.  The diameter detection
         # needs fewer, but including more only shifts the reported diameter
-        # ~0.4% in test data.
+        # ~0.4% in test data.  These peaks are also the fallback selection's
+        # input when the refit fails, which caps that path below
+        # `donutSelector.sourceLimit`.
         self.measureDiameter.nPeaks = 20
 
         self.astrometry.wcsFitter.retarget(FitAffineWcsTask)
@@ -650,7 +647,6 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
     isr: IsrTaskLSST
     subtractBackground: SubtractBackgroundTask
     measureDiameter: DonutDetectDiameterTask
-    blitzDetect: BlitzDetectTask
     astrometry: AstrometryTask
     donutSelector: DonutSourceSelectorTask
     measureCandidates: MeasureDonutCandidatesTask
@@ -672,7 +668,6 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
         self.makeSubtask("isr")
         self.makeSubtask("subtractBackground")
         self.makeSubtask("measureDiameter")
-        self.makeSubtask("blitzDetect")
         self.makeSubtask("astrometry")
         self.makeSubtask("donutSelector")
         self.makeSubtask("measureCandidates")
@@ -1240,7 +1235,6 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
                 isr_task=self.isr,
                 bkg_task=self.subtractBackground,
                 diam_task=self.measureDiameter,
-                detect_task=self.blitzDetect,
                 astrom_task=self.astrometry,
                 select_task=self.donutSelector,
                 measure_task=self.measureCandidates,

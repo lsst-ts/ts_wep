@@ -2,7 +2,6 @@ classDiagram
 
 DonutBlitzCornerTask *-- DonutBlitzCornerConfig
 DonutBlitzCornerConfig *-- DonutBlitzCornerConnections
-DonutBlitzCornerConfig *-- BlitzDetectTask
 DonutBlitzCornerConfig *-- MeasureDonutCandidatesTask
 DonutBlitzCornerConfig *-- CutDonutStampsTask
 DonutBlitzCornerConfig *-- WavefrontFittingTask
@@ -12,7 +11,6 @@ DonutBlitzCornerTask ..> WfGroupResult
 
 DonutBlitzFamTask *-- DonutBlitzFamConfig
 DonutBlitzFamConfig *-- DonutBlitzFamConnections
-DonutBlitzFamConfig *-- BlitzDetectTask
 DonutBlitzFamConfig *-- MeasureDonutCandidatesTask
 DonutBlitzFamConfig *-- CutDonutStampsTask
 DonutBlitzFamConfig *-- WavefrontFittingTask
@@ -25,7 +23,6 @@ DonutBlitzPlotOutputConnections <|-- DonutBlitzPlotConnections
 DonutBlitzPlotOutputConnections <|-- DonutBlitzCornerConnections
 DonutBlitzPlotOutputConnections <|-- DonutBlitzFamConnections
 
-BlitzDetectTask *-- BlitzDetectConfig
 MeasureDonutCandidatesTask *-- MeasureDonutCandidatesConfig
 CutDonutStampsTask *-- CutDonutStampsConfig
 WavefrontFittingTask *-- WavefrontFittingConfig

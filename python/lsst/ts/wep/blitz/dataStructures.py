@@ -287,7 +287,7 @@ class CutoutResult:
         Accepted donuts.
     rejected_catalog : list of Donut
         Donuts that failed a selection or quality cut.
-    isr_run, bkg_run, diam_run, detect_run : float
+    isr_run, bkg_run, diam_run : float
         Per-stage wall-clock in seconds; NaN for a stage that never ran.
     wcs_refit_run, catalog_select_run, stamp_cut_run : float
         Per-stage wall-clock in seconds; NaN for a stage that never ran.
@@ -324,7 +324,6 @@ class CutoutResult:
     isr_run: float
     bkg_run: float
     diam_run: float
-    detect_run: float
     wcs_refit_run: float
     catalog_select_run: float
     stamp_cut_run: float
@@ -367,11 +366,10 @@ class CutoutResult:
         isr_run: float,
         bkg_run: float,
         diam_run: float,
-        detect_run: float,
     ) -> CutoutResult:
         """Result for a detector on which blitz detection found nothing.
 
-        The four stages that did run are reported; the three below them never
+        The three stages that did run are reported; the three below them never
         ran and stay NaN.  ``selection_source`` is ``"no_detections"``, which
         is distinct from the selector running and rejecting everything
         (``"blitz_failed"``).
@@ -382,13 +380,13 @@ class CutoutResult:
             Detector name.
         n_quarter : int
             Detector orientation as a count of 90-degree rotations.
-        isr_run, bkg_run, diam_run, detect_run : float
-            Wall-clock in seconds for the four stages that did run.
+        isr_run, bkg_run, diam_run : float
+            Wall-clock in seconds for the three stages that did run.
 
         Returns
         -------
         CutoutResult
-            A result with empty catalogs, the four reported timings, and
+            A result with empty catalogs, the three reported timings, and
             every later stage NaN.
         """
         return cls(
@@ -398,7 +396,6 @@ class CutoutResult:
             isr_run=isr_run,
             bkg_run=bkg_run,
             diam_run=diam_run,
-            detect_run=detect_run,
             wcs_refit_run=float("nan"),
             catalog_select_run=float("nan"),
             stamp_cut_run=float("nan"),
@@ -445,7 +442,6 @@ class CutoutResult:
             isr_run=float("nan"),
             bkg_run=float("nan"),
             diam_run=float("nan"),
-            detect_run=float("nan"),
             wcs_refit_run=float("nan"),
             catalog_select_run=float("nan"),
             stamp_cut_run=float("nan"),

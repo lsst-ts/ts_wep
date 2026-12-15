@@ -129,7 +129,7 @@ _ZK_JMAX = 66
 # Short stage label -> the `CutoutResult` field holding that stage's elapsed
 # time, in the order the stages run.  The dataclass defines the fields; this is
 # the one ordered list of them, because four separate places report the same
-# seven stages -- the corner-mode and full-array per-detector log lines, the
+# six stages -- the corner-mode and full-array per-detector log lines, the
 # plot task's per-detector panel, and the `det_meta` block of the output
 # catalog -- and a stage added to the cutout pipeline should not be able to
 # show up in some of them and silently not others.
@@ -143,7 +143,6 @@ _CUTOUT_STAGE_KEYS = {
     "isr": "isr_run",
     "bkg": "bkg_run",
     "diam": "diam_run",
-    "detect": "detect_run",
     "astrom": "wcs_refit_run",
     "select": "catalog_select_run",
     "cut": "stamp_cut_run",
@@ -429,7 +428,7 @@ class CowStore:
     ``config.subtractBackground`` arrives as ``bkg_task`` and
     ``config.donutSelector`` as ``select_task``.  `wf_fit_task` is the only
     three-word name.  Do not "fix" these to track the config field names --
-    the point is that the seven cutout stages, their timing keys, and the
+    the point is that the six cutout stages, their timing keys, and the
     subtasks that run them all share one vocabulary.
 
     `for_corner` and `for_fam` spell every field out rather than sharing a
@@ -445,8 +444,6 @@ class CowStore:
         Background-subtraction subtask. Shared by both modes.
     diam_task : Any
         Donut diameter sizing subtask. Shared by both modes.
-    detect_task : Any
-        Donut detection subtask. Shared by both modes.
     astrom_task : Any
         Astrometry/WCS-refit subtask. Shared by both modes.
     select_task : Any
@@ -515,7 +512,6 @@ class CowStore:
     isr_task: Any
     bkg_task: Any
     diam_task: Any
-    detect_task: Any
     astrom_task: Any
     select_task: Any
     measure_task: Any
@@ -573,7 +569,6 @@ class CowStore:
         isr_task: Any,
         bkg_task: Any,
         diam_task: Any,
-        detect_task: Any,
         astrom_task: Any,
         select_task: Any,
         measure_task: Any,
@@ -604,8 +599,6 @@ class CowStore:
             Background-subtraction subtask.
         diam_task : Any
             Donut diameter sizing subtask.
-        detect_task : Any
-            Donut detection subtask.
         astrom_task : Any
             Astrometry/WCS-refit subtask.
         select_task : Any
@@ -647,7 +640,6 @@ class CowStore:
         store.isr_task = isr_task
         store.bkg_task = bkg_task
         store.diam_task = diam_task
-        store.detect_task = detect_task
         store.astrom_task = astrom_task
         store.select_task = select_task
         store.measure_task = measure_task
@@ -672,7 +664,6 @@ class CowStore:
         isr_task: Any,
         bkg_task: Any,
         diam_task: Any,
-        detect_task: Any,
         astrom_task: Any,
         select_task: Any,
         measure_task: Any,
@@ -712,8 +703,6 @@ class CowStore:
             Background-subtraction subtask.
         diam_task : Any
             Donut diameter sizing subtask.
-        detect_task : Any
-            Donut detection subtask.
         astrom_task : Any
             Astrometry/WCS-refit subtask.
         select_task : Any
@@ -772,7 +761,6 @@ class CowStore:
         store.isr_task = isr_task
         store.bkg_task = bkg_task
         store.diam_task = diam_task
-        store.detect_task = detect_task
         store.astrom_task = astrom_task
         store.select_task = select_task
         store.measure_task = measure_task
