@@ -1,0 +1,1 @@
+Read each corner raw and its reference catalog in its own blitz cutout worker instead of serially in the parent, saving ~0.9 s per corner quantum.

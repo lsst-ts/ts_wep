@@ -21,12 +21,11 @@
 
 """The full-array-mode worker: one detector, both exposures of a pair.
 
-Unlike corner mode -- where `runQuantum` loads every pixel and the pool workers
-only compute -- a FAM worker does its *own* butler I/O from deferred handles
-the parent resolved, so peak memory scales with the worker count rather than
-with the visit.  Cutting and fitting are fused into one worker for the same
-reason: the pixels are freed as soon as the stamps are cut, instead of being
-held for the duration of Danish fitting that follow.
+A FAM worker does its *own* butler I/O from deferred handles the parent
+resolved, so peak memory scales with the worker count rather than with the
+visit.  Cutting and fitting are fused into one worker for the same reason: the
+pixels are freed as soon as the stamps are cut, instead of being held for the
+duration of Danish fitting that follow.
 
 Everything shared comes from `lsst.ts.wep.blitz.utils._COW_STORE`, which the
 parent populates before forking; workers inherit it by copy-on-write.
@@ -40,17 +39,15 @@ import time
 
 import numpy as np
 
-from lsst.meas.algorithms import ReferenceObjectLoader
 from lsst.pipe.base import NoWorkFound
 
-from .cutoutPipeline import _cutout_one_exposure
+from .cutoutPipeline import _cutout_one_exposure, _load_refcat
 from .dataStructures import _ERROR_MAX_CHARS, Donut, FamDetectorResult, _WfGroup
 from .lsstCam import _LSSTCAM
 from .utils import (
     _COW_STORE,
     _ZK_JMAX,
     IsrCalibs,
-    RefcatLoad,
     _reject_nan_intrinsic_donuts,
 )
 
@@ -60,36 +57,6 @@ _log = logging.getLogger(__name__)
 # tolerance -- naturally a fraction of the donut radius, i.e. pixels -- in the
 # field-angle space the radial defocus correction works in.
 _RAD_PER_PIXEL = _LSSTCAM.pixel_size / _LSSTCAM.focal_length
-
-
-def _fam_pool_initializer() -> None:
-    """Reset the inherited DB connection pool, once per child, after fork.
-
-    A forked child inherits the parent's live psycopg2 socket.  Under
-    ``pipetask run`` the butler behind a deferred handle is a full `Butler`,
-    and if two children use that inherited SSL connection concurrently the
-    stream corrupts::
-
-        psycopg2.OperationalError: SSL error: ssl/tls alert bad record mac
-
-    It is a race, so it is intermittent.  The triggering query is a
-    ``file_datastore_records`` lookup, which is to say a resolved ref is *not*
-    self-contained and this is not avoidable by resolving earlier.
-
-    `SqlRegistry.resetConnectionPool` exists for exactly this and is documented
-    to be called by the child immediately after the fork;
-    `mp.Pool(initializer=...)` is that hook.
-    """
-    # getattr rather than a plain attribute read: this must not raise even if
-    # it somehow runs against an unpopulated store, since an initializer that
-    # throws takes the whole pool down.
-    reset = getattr(
-        getattr(getattr(_COW_STORE, "butler", None), "registry", None),
-        "resetConnectionPool",
-        None,
-    )
-    if reset is not None:
-        reset()
 
 
 def _common_frame_angles(donuts: list) -> np.ndarray:
@@ -389,30 +356,12 @@ def _fam_detector_worker(args: tuple) -> FamDetectorResult:
         # so handing it all of the visit's shard handles still reads only the
         # ~2 that overlap.
         t_refcat0 = time.perf_counter()
-        load_result: RefcatLoad | None = None
-        refcat_handles = _COW_STORE.refcat_handles
-        if refcat_handles:
-            ref_raw = raws[extra_exp]
-            loader = ReferenceObjectLoader(
-                dataIds=[h.dataId for h in refcat_handles],
-                refCats=refcat_handles,
-            )
-            loader.config.pixelMargin = 300  # extra tolerance for uncertain WCS
-            try:
-                struct = loader.loadPixelBox(
-                    bbox=ref_raw.getBBox(),
-                    wcs=ref_raw.getWcs(),
-                    filterName=_COW_STORE.astrom_ref_filter,
-                    epoch=ref_raw.getInfo().getVisitInfo().date.toAstropy(),
-                )
-                load_result = RefcatLoad(refCat=struct.refCat, fluxField=struct.fluxField)
-                del struct
-            except Exception as exc:
-                _log.warning("Failed to load refcat for %s: %s", det_name, exc)
-            # ref_raw is a live reference to one of the raws; drop it so the
-            # per-exposure `del raws[exp]` below can actually free those
-            # pixels.
-            del ref_raw, loader
+        load_result = _load_refcat(
+            _COW_STORE.refcat_handles,
+            raws[extra_exp],
+            _COW_STORE.astrom_ref_filter,
+            det_name,
+        )
         # Recorded even when no shards were supplied (then it is ~0), so the
         # key distinguishes "no refcat" from "the worker died before this
         # point", which stays NaN.

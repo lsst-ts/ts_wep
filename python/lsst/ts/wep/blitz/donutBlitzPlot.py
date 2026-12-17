@@ -2040,9 +2040,9 @@ class DonutBlitzPlotTask(pipeBase.PipelineTask):
         fig = Figure(figsize=(fig_w, fig_h), dpi=200, layout="constrained")
         fig.get_layout_engine().set(h_pad=0.02, w_pad=0.02, hspace=0.0, wspace=0.0)
         butler_str = f"  butler={butler_elapsed:.1f}s" if butler_elapsed > 0 else ""
+        refcat_str = f"  refcat={refcat_elapsed:.1f}s" if np.isfinite(refcat_elapsed) else ""
         fig.suptitle(
-            f"DonutBlitz diagnostics  visit={visit_id}"
-            f"  refcat={refcat_elapsed:.1f}s{butler_str}  run={run_elapsed:.1f}s",
+            f"DonutBlitz diagnostics  visit={visit_id}{refcat_str}{butler_str}  run={run_elapsed:.1f}s",
             fontsize=9,
         )
 
@@ -2577,7 +2577,10 @@ class DonutBlitzPlotTask(pipeBase.PipelineTask):
                     )
                     self._drawWfRowHalf(fig, inner, row_idx, col_start, half)
 
-        proc_total = refcat_elapsed + cutout_elapsed + danish_elapsed
+        # Absent in corner mode, where the refcat load is inside cutout.
+        has_refcat = np.isfinite(refcat_elapsed)
+        proc_total = cutout_elapsed + danish_elapsed + (refcat_elapsed if has_refcat else 0.0)
+        refcat_str = f"refcat={refcat_elapsed:.2f}s  " if has_refcat else ""
         bt = butler_times or {}
         butler_line = (
             "  ".join(f"{k}={v:.2f}s" for k, v in bt.items() if v > 0.0) or f"total={butler_elapsed:.2f}s"
@@ -2585,7 +2588,7 @@ class DonutBlitzPlotTask(pipeBase.PipelineTask):
         fig.suptitle(
             f"WF fits  visit={visit_id}  mode={wf_mode}\n"
             f"butler.get:  {butler_line}\n"
-            f"refcat={refcat_elapsed:.2f}s  cutout={cutout_elapsed:.2f}s  "
+            f"{refcat_str}cutout={cutout_elapsed:.2f}s  "
             f"danish={danish_elapsed:.2f}s  proc_total={proc_total:.2f}s",
             fontsize=7,
         )

@@ -170,7 +170,7 @@ It emits a single per-donut catalog carrying selection metrics, fit results, Zer
 
 Top-level pipeline tasks:
 
-* **DonutBlitzCornerTask**: Visit-level task that runs the end-to-end pipeline on whichever of the 8 corner wavefront sensors are present. All butler I/O happens in the parent process, and the loaded calibrations and reference catalogs are inherited by forked workers via copy-on-write.
+* **DonutBlitzCornerTask**: Visit-level task that runs the end-to-end pipeline on whichever of the 8 corner wavefront sensors are present. The parent reads the calibrations, which forked workers inherit via copy-on-write; each cutout worker reads its own raw and reference catalog.
 * **DonutBlitzCornerConfig** / **DonutBlitzCornerConnections**: Configuration and connections setup for ``DonutBlitzCornerTask``.
 * **DonutBlitzFamTask**: Full-array-mode counterpart that processes the 189 science detectors of an intra/extra-focal exposure pair, one quantum per exposure ``group``. To bound memory, the parent resolves only deferred butler handles and each forked worker does its own I/O, fits, and frees the pixels.
 * **DonutBlitzFamConfig** / **DonutBlitzFamConnections**: Configuration and connections setup for ``DonutBlitzFamTask``.

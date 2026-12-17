@@ -47,6 +47,7 @@ from lsst.meas.algorithms import (
     SubtractBackgroundTask,
 )
 from lsst.meas.astrom import AstrometryTask, FitAffineWcsTask
+from lsst.obs.lsst import LsstCam
 from lsst.pipe.base import (
     InputQuantizedConnection,
     OutputQuantizedConnection,
@@ -85,9 +86,9 @@ from .utils import (
     CornerDetectorInputs,
     CowStore,
     IsrCalibs,
-    RefcatLoad,
     _colorize,
     _reject_nan_intrinsic_donuts,
+    _reset_db_pool_after_fork,
     _resolve_color_log_enabled,
     _rot_tel_pos_rad,
 )
@@ -171,9 +172,9 @@ class _CornerInputs:
 
     Deliberately **not** in `dataStructures.py`, unlike `CutoutResult` and its
     two siblings.  Those cross a fork boundary by design and are public; this
-    one holds materialized `Exposure` objects and is only ever read in the
-    parent process, so it stays module-private and out of ``__all__``.  It is
-    the same distinction `cutDonutStamps._ExposureContext` draws.
+    one is only ever read in the parent process, so it stays module-private and
+    out of ``__all__``.  It is the same distinction
+    `cutDonutStamps._ExposureContext` draws.
 
     Attributes
     ----------
@@ -184,9 +185,6 @@ class _CornerInputs:
     det_name_by_id : dict
         Detector id to name, covering exactly the raws supplied.  Only the
         intrinsic Zernike lookup needs it, calibrations being name-keyed.
-    raw_by_name : dict
-        The raw exposures.  Kept because three later stages read the band, the
-        visit info and the visit id back off one of them.
     corner_detectors : dict
         What the cutout workers inherit, one `CornerDetectorInputs` per
         detector.
@@ -194,7 +192,6 @@ class _CornerInputs:
 
     det_names: tuple[str, ...]
     det_name_by_id: dict[int, str]
-    raw_by_name: dict[str, Any]
     corner_detectors: dict[str, CornerDetectorInputs]
 
 
@@ -217,6 +214,7 @@ class DonutBlitzCornerConnections(
         storageClass="Exposure",
         dimensions=("instrument", "exposure", "detector"),
         multiple=True,
+        deferLoad=True,
     )
     ptc = connectionTypes.PrerequisiteInput(
         name="ptc",
@@ -633,14 +631,12 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
 
     Runs ISR, blitz donut detection, WCS refit, catalog-based donut
     selection, and stamp cutting on whichever corner detector raws are present,
-    in parallel using a multiprocessing pool.  Reference catalogs are loaded in
-    the parent process before forking and inherited by workers via
-    copy-on-write.  A second pool runs the wavefront fitting, also parallelized
-    by wavefront group.  The outputs are a per-donut catalog with all the
-    selection and fitting results, plus optional per-corner Zernike tables and
-    the detector-image and selection-overlay tables that feed the focal-plane
-    selection plot.  See the config for how to disable the Zernike and
-    selection outputs, or to save the diagnostic plots.
+    in parallel using a multiprocessing pool.  A second pool runs the wavefront
+    fitting, also parallelized by wavefront group.  The outputs are a per-donut
+    catalog with all the selection and fitting results, plus optional
+    per-corner Zernike tables and the detector-image and selection-overlay
+    tables that feed the focal-plane selection plot.  See the config for how to
+    disable the Zernike and selection outputs, or to save the diagnostic plots.
     """
 
     ConfigClass = DonutBlitzCornerConfig
@@ -721,8 +717,7 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             setattr(inputRefs, attr, [r for r in refs if r.dataId["detector"] in raw_det_ids])
 
         # Fetched one dataset type at a time, and timed that way, because which
-        # input dominates the I/O is the thing worth knowing: a slow refcat
-        # shard load and a slow raw read call for different fixes.
+        # input dominates the I/O is the thing worth knowing.
         fetched = {}
         butler_times = {}
         for name in _BUTLER_INPUTS:
@@ -816,7 +811,7 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
 
         Parameters
         ----------
-        raws : list of lsst.afw.image.Exposure
+        raws : list of lsst.daf.butler.DeferredDatasetHandle
             Corner wavefront sensor raws.  Any subset of the 8 corner detectors
             is accepted; processing covers exactly the detectors supplied here.
             Calibrations must be complete for every detector present.
@@ -874,22 +869,22 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
         inputs = self._indexInputs(raws, ptc, flat, linearizer, crosstalk)
         intrinsic_zernikes_by_name = self._indexIntrinsics(intrinsic_zernikes, inputs.det_name_by_id)
 
-        band = next(iter(inputs.raw_by_name.values())).filter.bandLabel
+        # Header components only: the workers read the pixels.
+        visit_info = raws[0].get(component="visitInfo")
+        band = raws[0].get(component="filter").bandLabel
         if self.config.photoRefFilter is not None:
             photo_filter_name = self.config.photoRefFilter
         else:
             photo_filter_name = f"{self.config.photoRefFilterPrefix}_{band}"
 
-        t_stage0 = time.perf_counter()
-        det_refcats = self._loadRefcats(ref_cat, inputs.raw_by_name)
-        refcat_elapsed = time.perf_counter() - t_stage0
-
-        visit_info = next(iter(inputs.raw_by_name.values())).getInfo().getVisitInfo()
         boresight_alt_rad = visit_info.boresightAzAlt.getLatitude().asRadians()
         rtp_rad = _rot_tel_pos_rad(visit_info)
         rtp_deg = np.degrees(rtp_rad)
 
-        self._populateCowStore(inputs, det_refcats, band, photo_filter_name)
+        if not ref_cat:
+            self.log.warning("No reference catalog shards provided; skipping WCS refit and donut selection.")
+
+        self._populateCowStore(inputs, ref_cat, band, photo_filter_name)
 
         t_stage0 = time.perf_counter()
         results = self._runCutoutPool(inputs.det_names, num_cores)
@@ -919,18 +914,17 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
         run_elapsed = time.perf_counter() - t_run0
         self.log.info(
             _colorize(
-                "Timing summary: butler=%.3fs  refcat=%.3fs  cutout=%.3fs  danish=%.3fs  total=%.3fs",
+                "Timing summary: butler=%.3fs  cutout=%.3fs  danish=%.3fs  total=%.3fs",
                 _ANSI_BOLD,
                 _ANSI_CYAN,
                 enabled=self._colorLogEnabled,
             ),
             butler_elapsed,
-            refcat_elapsed,
             cutout_elapsed,
             danish_elapsed,
             run_elapsed,
         )
-        visit_id = next(iter(raws)).getInfo().getVisitInfo().id
+        visit_id = visit_info.id
 
         catalog = _build_donut_catalog(
             results=results,
@@ -944,7 +938,6 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             exposure_group=exposure_group,
             timings=_CatalogTimings(
                 run_elapsed=run_elapsed,
-                refcat_elapsed=refcat_elapsed,
                 butler_elapsed=butler_elapsed,
                 butler_times=butler_times or {},
                 cutout_elapsed=cutout_elapsed,
@@ -1003,14 +996,11 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
     ) -> _CornerInputs:
         """Index the flat input lists by detector name and validate them.
 
-        Corner mode's counterpart to full-array mode's handle resolution, and
-        necessarily a different shape: this task's butler I/O all happens in
-        the parent, so what there is to index here is materialized exposures
-        and calibrations rather than deferred handles.
+        Corner mode's counterpart to full-array mode's handle resolution.
 
         Parameters
         ----------
-        raws : list of lsst.afw.image.Exposure
+        raws : list of lsst.daf.butler.DeferredDatasetHandle
             Corner wavefront sensor raws, any subset of the 8 detectors.
         ptc : list of lsst.ip.isr.PhotonTransferCurveDataset
             Photon transfer curve calibrations.
@@ -1034,12 +1024,16 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             with a raw is missing one of the four ISR calibrations.  A
             *partial* corner set is not an error -- see below.
         """
+        # The raw formatter's own lru_cached camera: building it before the
+        # fork saves each worker ~0.5 s on its raw read.
+        camera = LsstCam.getCamera()
         det_name_by_id = {}
-        raw_by_name = {}
-        for exp in raws:
-            det = exp.getDetector()
-            det_name_by_id[det.getId()] = det.getName()
-            raw_by_name[det.getName()] = exp
+        raw_handle_by_name = {}
+        for handle in raws:
+            det_id = handle.dataId["detector"]
+            name = camera[det_id].getName()
+            det_name_by_id[det_id] = name
+            raw_handle_by_name[name] = handle
         flat_by_name = {f.getDetector().getName(): f for f in flat}
         # `metadata["DET_NAME"]` is the only public way to ask an `IsrCalib`
         # which detector it belongs to -- there is no `getDetectorName()`.
@@ -1052,13 +1046,13 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
         # throw away the corners that did arrive, so this is a warning rather
         # than an abort. `det_names` -- not CORNER_DET_NAMES -- drives
         # everything downstream.
-        unexpected = raw_by_name.keys() - CORNER_DET_NAMES
+        unexpected = raw_handle_by_name.keys() - CORNER_DET_NAMES
         if unexpected:
             raise RuntimeError(f"Non-corner detector raws supplied: {sorted(unexpected)}")
-        if not raw_by_name:
+        if not raw_handle_by_name:
             raise RuntimeError("No corner detector raws supplied.")
-        det_names = tuple(sorted(raw_by_name))
-        missing = CORNER_DET_NAMES - raw_by_name.keys()
+        det_names = tuple(sorted(raw_handle_by_name))
+        missing = CORNER_DET_NAMES - raw_handle_by_name.keys()
         if missing:
             self.log.warning(
                 "Processing %d/%d corner detectors; no raw for: %s",
@@ -1081,10 +1075,8 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             ]
             if missing_calib:
                 raise RuntimeError(f"Missing calibration(s) for detector {name}: {missing_calib}")
-            # Materialized, not deferred: corner mode does its butler I/O in
-            # the parent, so the workers use these objects directly.
             corner_detectors[name] = CornerDetectorInputs(
-                raw=raw_by_name[name],
+                raw_handle=raw_handle_by_name[name],
                 calibs=IsrCalibs(
                     ptc=ptc_by_name[name],
                     flat=flat_by_name[name],
@@ -1096,7 +1088,6 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
         return _CornerInputs(
             det_names=det_names,
             det_name_by_id=det_name_by_id,
-            raw_by_name=raw_by_name,
             corner_detectors=corner_detectors,
         )
 
@@ -1140,98 +1131,37 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             by_name[iz_det_name] = iz
         return by_name
 
-    def _loadRefcats(self, ref_cat: list, raw_by_name: dict) -> dict[str, RefcatLoad | None]:
-        """Load one refcat per detector, and stub the astrometry task.
-
-        Done in the parent so the shards are loaded once and inherited by the
-        cutout workers copy-on-write, which is the whole reason corner mode's
-        workers need no butler.  A shard load that fails is a warning and a
-        ``None`` entry, not an abort: that detector falls back to blitz
-        detection, the same as when no refcat was supplied at all.
-
-        Parameters
-        ----------
-        ref_cat : list
-            Reference catalog shards (deferred handles), or empty to skip
-            the WCS refit and refcat-based selection entirely.
-        raw_by_name : dict
-            The raw exposures by detector name, supplying each detector's
-            WCS, bounding box and epoch for the box load.
-
-        Returns
-        -------
-        dict [str, `lsst.ts.wep.blitz.utils.RefcatLoad` or None]
-            One loaded refcat per detector name, or None where the shard
-            load failed or no shards were supplied.
-        """
-        loader = None
-        if not ref_cat:
-            self.log.warning("No reference catalog shards provided; skipping WCS refit and donut selection.")
-        else:
-            self.log.info("Loading reference catalog shards for WCS refit and donut selection.")
-            loader = ReferenceObjectLoader(
-                dataIds=[h.dataId for h in ref_cat],
-                refCats=ref_cat,
-            )
-            loader.config.pixelMargin = 300  # extra tolerance for uncertain WCS
-
-        det_refcats: dict[str, RefcatLoad | None] = {}
-        for name, raw in raw_by_name.items():
-            raw_wcs = raw.getWcs()
-            raw_bbox = raw.getBBox()
-            raw_epoch = raw.getInfo().getVisitInfo().date.toAstropy()
-            load_result = None
-            if loader is not None:
-                try:
-                    struct = loader.loadPixelBox(
-                        bbox=raw_bbox,
-                        wcs=raw_wcs,
-                        filterName=self.config.astromRefFilter,
-                        epoch=raw_epoch,
-                    )
-                    load_result = RefcatLoad(refCat=struct.refCat, fluxField=struct.fluxField)
-                except Exception as exc:
-                    self.log.warning("Failed to load refcat for %s: %s", name, exc)
-            det_refcats[name] = load_result
-
-        # Stub loader: AstrometryTask.solve() calls
-        # refObjLoader.getMetadataBox() unconditionally even when load_result
-        # is pre-supplied. That method is pure geometry -- it never accesses
-        # catalog data, dataId.region, or the flux aliases.  Installed here
-        # rather than with the store because it is the other half of handing
-        # solve() a pre-loaded result.
-        astrom_stub_loader = ReferenceObjectLoader(dataIds=[], refCats=[])
-        astrom_stub_loader.config.pixelMargin = 0
-        self.astrometry.setRefObjLoader(astrom_stub_loader)
-
-        return det_refcats
-
     def _populateCowStore(
         self,
         inputs: _CornerInputs,
-        det_refcats: dict[str, RefcatLoad | None],
+        refcat_handles: list,
         band: str,
         photo_filter_name: str,
     ) -> None:
         """Fill `_COW_STORE` with everything the workers read.
 
         Named to match `DonutBlitzFamTask._populateCowStore` so the two modes'
-        store population can be diffed.  Corner mode's is far shorter, because
-        its workers inherit materialized exposures rather than handles and both
-        its pools read the same store.
+        store population can be diffed.
 
         Parameters
         ----------
         inputs : _CornerInputs
-            The indexed per-detector inputs, supplying the materialized
-            corner detectors the workers inherit.
-        det_refcats : dict [str, `lsst.ts.wep.blitz.utils.RefcatLoad` or None]
-            One loaded refcat per detector name, or None where absent.
+            The indexed per-detector inputs the workers inherit.
+        refcat_handles : list
+            Reference-catalog shard handles.
         band : str
             Exposure band, used to resolve the batoid optics model.
         photo_filter_name : str
             Reference-catalog filter column used for donut selection.
         """
+        # AstrometryTask.solve() calls refObjLoader.getMetadataBox()
+        # unconditionally even when load_result is pre-supplied, and that
+        # method is pure geometry -- it never touches catalog data. So a stub
+        # satisfies it, and each worker loads its own real catalog.
+        astrom_stub_loader = ReferenceObjectLoader(dataIds=[], refCats=[])
+        astrom_stub_loader.config.pixelMargin = 0
+        self.astrometry.setRefObjLoader(astrom_stub_loader)
+
         # The telescope is band- and quantum-fixed, and its 41 ms YAML load is
         # the part worth doing once here rather than per donut in a worker;
         # defocusing it costs 20 us, so the workers do that on demand.
@@ -1254,7 +1184,13 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
                 max_wcs_aniso_dev=self.config.maxWcsAnisoDev,
                 telescope=batoid.Optic.fromYaml(f"{self.config.opticsModel.format(band=band)}.yaml"),
                 corner_detectors=inputs.corner_detectors,
-                det_refcats=det_refcats,
+                refcat_handles=list(refcat_handles),
+                # For the fork pool initializer; only a handle exposes it.
+                butler=getattr(
+                    inputs.corner_detectors[inputs.det_names[0]].raw_handle,
+                    "butler",
+                    None,
+                ),
             )
         )
 
@@ -1292,15 +1228,16 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
         # Never more workers than detectors to process, matching the WF pool.
         # det_names is the detectors with raws, non-empty by _indexInputs.
         n_cutout_workers = min(num_cores, len(det_names))
-        # Bare fork workers are safe here. Everything is preloaded in
-        # runQuantum and inherited via COW. _fork_map ensures that one
-        # killed worker does not take down the entire pool/quantum.
+        # These workers read from the butler, hence the initializer. _fork_map
+        # ensures that one killed worker does not take down the entire
+        # pool/quantum.
         t_dispatch = time.time()
         with _dump_stacks_on_hang(self.config.hangTimeout, "cutout pool", self.log):
             results, deaths = _fork_map(
                 _cutout_corner_detector,
                 [(name, t_dispatch) for name in det_names],
                 n_cutout_workers,
+                initializer=_reset_db_pool_after_fork,
                 unit_timeout=self.config.unitTimeout,
             )
         for unit, reason in deaths:
@@ -1352,14 +1289,20 @@ class DonutBlitzCornerTask(pipeBase.PipelineTask):
             # spelled out, so a stage added to the cutout pipeline reaches this
             # line for free.  A stage the worker never reached prints as `nan`
             # by design: a missing stage should not read as a fast one.
-            pieces = [f"dispatch={r.dispatch_to_arrival:.3f}s"]
+            pieces = [
+                f"dispatch={r.dispatch_to_arrival:.3f}s",
+                f"raw={r.raw_read_run:.3f}s",
+                f"refcat={r.refcat_run:.3f}s",
+            ]
             for label, key in _CUTOUT_STAGE_KEYS.items():
                 piece = f"{label}={getattr(r, key):.3f}s"
                 # Scatter belongs to the WCS refit, so it hangs off that stage.
                 pieces.append(f"{piece} (scatter={scatter_str})" if label == "astrom" else piece)
             pieces.append(f"donuts={len(r.catalog)}")
             self.log.info("  %s: %s", r.det_name, "  ".join(pieces))
-            if r.wcs_refit_error:
+            if r.selection_source == "raw_read_failed":
+                self.log.warning("  %s: lost: %s", r.det_name, r.wcs_refit_error)
+            elif r.wcs_refit_error:
                 self.log.warning("  %s: WCS refit failed: %s", r.det_name, r.wcs_refit_error)
             if r.cat_select_error:
                 self.log.warning(

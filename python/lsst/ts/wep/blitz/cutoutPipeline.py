@@ -40,6 +40,7 @@ import lsst.meas.base as measBase
 from lsst.afw.cameraGeom import FIELD_ANGLE, PIXELS, Detector
 from lsst.afw.geom import SkyWcs
 from lsst.afw.image import Exposure
+from lsst.meas.algorithms import ReferenceObjectLoader
 
 from .dataStructures import CutoutResult, DetectorView, SourceSet
 from .utils import (
@@ -281,6 +282,53 @@ def _detector_view(
         # overrides maxFieldDist, so the two differ.
         max_field_dist_deg=float(_COW_STORE.select_task.config.maxFieldDist),
     )
+
+
+def _load_refcat(
+    refcat_handles: list,
+    exposure: Exposure,
+    astrom_ref_filter: str,
+    det_name: str,
+) -> RefcatLoad | None:
+    """Load the reference catalog covering one detector's raw exposure.
+
+    A failed load is a warning and None: that detector falls back to blitz
+    detection, as when no shards were supplied.
+
+    Parameters
+    ----------
+    refcat_handles : list
+        Reference-catalog shard handles, possibly empty.
+    exposure : lsst.afw.image.Exposure
+        The raw (pre-ISR) exposure, whose WCS, bbox and epoch define the box.
+    astrom_ref_filter : str
+        Reference-catalog filter used for astrometry.
+    det_name : str
+        Detector name, for the warning.
+
+    Returns
+    -------
+    `lsst.ts.wep.blitz.utils.RefcatLoad` or None
+        The loaded catalog, or None when there are no shards or it failed.
+    """
+    if not refcat_handles:
+        return None
+    loader = ReferenceObjectLoader(
+        dataIds=[h.dataId for h in refcat_handles],
+        refCats=refcat_handles,
+    )
+    loader.config.pixelMargin = 300  # extra tolerance for uncertain WCS
+    try:
+        struct = loader.loadPixelBox(
+            bbox=exposure.getBBox(),
+            wcs=exposure.getWcs(),
+            filterName=astrom_ref_filter,
+            epoch=exposure.getInfo().getVisitInfo().date.toAstropy(),
+        )
+    except Exception as exc:
+        _log.warning("Failed to load refcat for %s: %s", det_name, exc)
+        return None
+    return RefcatLoad(refCat=struct.refCat, fluxField=struct.fluxField)
 
 
 def _cutout_one_exposure(
@@ -582,19 +630,41 @@ def _cutout_corner_detector(args: tuple) -> CutoutResult:
     Returns
     -------
     `lsst.ts.wep.blitz.dataStructures.CutoutResult`
-        As `_cutout_one_exposure`, with ``dispatch_to_arrival`` filled in.
+        As `_cutout_one_exposure`, with the worker timings filled in, or a
+        `CutoutResult.dead` if the raw could not be read.
     """
     det_name, t_dispatch = args
     t_arrival = time.time()
     entry = _COW_STORE.corner_detectors[det_name]
+
+    t0 = time.perf_counter()
+    try:
+        raw = entry.raw_handle.get()
+    except Exception as exc:
+        reason = f"raw read failed: {type(exc).__name__}: {exc}"
+        _log.warning("Cutout worker lost %s: %s", det_name, reason, exc_info=True)
+        result = CutoutResult.dead(det_name, reason, selection_source="raw_read_failed")
+        result.dispatch_to_arrival = t_arrival - t_dispatch
+        return result
+    t1 = time.perf_counter()
+    refcat_load_result = _load_refcat(
+        _COW_STORE.refcat_handles,
+        raw,
+        _COW_STORE.astrom_ref_filter,
+        det_name,
+    )
+    t2 = time.perf_counter()
+
     result = _cutout_one_exposure(
-        raw=entry.raw,
+        raw=raw,
         calibs=entry.calibs,
-        refcat_load_result=_COW_STORE.det_refcats.get(det_name),
+        refcat_load_result=refcat_load_result,
         det_name=det_name,
         max_fit_scatter=_COW_STORE.max_fit_scatter,
         astrom_ref_filter=_COW_STORE.astrom_ref_filter,
         photo_ref_filter=_COW_STORE.photo_ref_filter,
     )
     result.dispatch_to_arrival = t_arrival - t_dispatch
+    result.raw_read_run = t1 - t0
+    result.refcat_run = t2 - t1
     return result

@@ -58,9 +58,9 @@ loss rather than parking the drain loop. Callers with no bound on legitimate
 runtime leave it unset and wait.
 
 Forking is also load-bearing for memory here, not merely convenient: the
-calibration products, telescope models and reference catalogs the workers need
-are built once in the parent and inherited copy-on-write, which neither a
-spawn-based pool nor a thread pool (the GIL aside) would give.
+calibration products and telescope models the workers need are built once in
+the parent and inherited copy-on-write, which neither a spawn-based pool nor a
+thread pool (the GIL aside) would give.
 
 `_dump_stacks_on_hang` remains as a backstop for hangs that come from somewhere
 other than the pool, and turns the next one from something that has to be
@@ -156,7 +156,7 @@ def _fork_map(
         which is the property `Pool.imap_unordered(chunksize=1)` was used for.
     initializer : `Callable`, optional
         Run in each worker immediately after the fork, before `func`. Mandatory
-        for workers that touch the butler; see `_fam_pool_initializer`.
+        for workers that touch the butler; see `_reset_db_pool_after_fork`.
     unit_timeout : `float`, optional
         Seconds a single unit may run, measured from its own fork, before its
         worker is SIGKILLed and the unit recorded as a death. `None` (the
