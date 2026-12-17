@@ -707,6 +707,9 @@ class DonutBlitzFamConfig(
         self.donutSelector.maxFieldDist = 1.725
         self.donutSelector.sourceLimit = 40
         self.donutSelector.allowFluxless = True
+        # Edge rejection is left to measureCandidates and cutStamps, which
+        # follow the measured donut radius.
+        self.donutSelector.edgeMargin = 0
 
         # A science detector is ~2x the area of a corner sensor, plus we're
         # less constrained for time here.

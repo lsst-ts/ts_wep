@@ -470,6 +470,41 @@ class TestDonutSourceSelectorTask(unittest.TestCase):
         self.assertBlendCentersEqual(testCatStruct.blendCentersX, [[]] * 4)
         self.assertBlendCentersEqual(testCatStruct.blendCentersY, [[]] * 4)
 
+    def testEdgeMargin(self) -> None:
+        # Three isolated sources: 50 px from the left edge, 50 px from the
+        # bottom edge, and mid-detector.
+        _, detector = self._createTestCat()
+        edgeCat = pd.DataFrame({"centroid_x": [50.0, 2000.0, 2000.0], "centroid_y": [2000.0, 50.0, 2000.0]})
+        self.config.allowFluxless = True
+
+        def selected(cat: pd.DataFrame) -> list[bool]:
+            task = DonutSourceSelectorTask(config=self.config, name="Test Task")
+            return list(task.selectSources(cat, detector, self.filterName).selected)
+
+        # By default the edge cut is unblendedSeparation, and follows it.
+        self.assertIsNone(self.config.edgeMargin)
+        self.assertListEqual(selected(edgeCat), [False, False, True])
+        self.config.unblendedSeparation = 40
+        self.config.minBlendedSeparation = 0
+        self.assertListEqual(selected(edgeCat), [True, True, True])
+
+        # An explicit edgeMargin replaces it, independent of the blend radius.
+        self.config.unblendedSeparation = 160
+        self.config.edgeMargin = 0
+        self.assertListEqual(selected(edgeCat), [True, True, True])
+        self.config.edgeMargin = 60
+        self.assertListEqual(selected(edgeCat), [False, False, True])
+
+        # A source inside the margin is not a candidate but still blends one
+        # 90 px away; without it that candidate is kept.
+        self.config.edgeMargin = 50
+        blendCat = pd.DataFrame({"centroid_x": [10.0, 100.0, 2000.0], "centroid_y": [2000.0] * 3})
+        self.assertListEqual(selected(blendCat), [False, False, True])
+        self.assertListEqual(selected(blendCat[1:]), [True, True])
+
+        with self.assertRaises(FieldValidationError):
+            self.config.edgeMargin = -1
+
     def testFluxUsedRegardlessOfAllowFluxless(self) -> None:
         # When flux is present it is always used, so allowFluxless must not
         # change the result: the flux-driven selection and blend centers are

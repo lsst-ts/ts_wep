@@ -1,0 +1,5 @@
+Added ``edgeMargin`` to ``DonutSourceSelectorTask``, so its detector-edge cut
+no longer has to equal ``unblendedSeparation`` (the default keeps the old
+behavior). Both blitz tasks set it to 0 and leave edge rejection to candidate
+measurement and stamp cutting, which follow the measured donut radius,
+recovering donuts 90-160 px from the sensor edges.

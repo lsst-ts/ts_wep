@@ -624,6 +624,9 @@ class DonutBlitzCornerConfig(
         self.donutSelector.maxFieldDist = 1.725
         self.donutSelector.sourceLimit = 40
         self.donutSelector.allowFluxless = True
+        # Edge rejection is left to measureCandidates and cutStamps, which
+        # follow the measured donut radius.
+        self.donutSelector.edgeMargin = 0
 
 
 class DonutBlitzCornerTask(pipeBase.PipelineTask):
