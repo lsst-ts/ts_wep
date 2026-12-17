@@ -89,6 +89,16 @@ class DonutSourceSelectorTaskConfig(pexConfig.Config):
         + "Two donut centers closer together than this are treated as overlapping; anything "
         + "farther apart is never considered a neighbor.",
     )
+    edgeMargin: pexConfig.Field = pexConfig.Field(
+        dtype=int,
+        default=None,
+        optional=True,
+        doc="Minimum distance in pixels between a selected source's center and the detector edge. "
+        + "If None (the default), unblendedSeparation is used, so the blend check never searches "
+        + "past the detector edge, where a catalog limited to the detector has no sources. "
+        + "Sources inside this margin are never selected but still count as blending neighbors.",
+        check=lambda x: x >= 0,
+    )
     minBlendedSeparation: pexConfig.Field = pexConfig.Field(
         dtype=int,
         default=120,
@@ -371,9 +381,10 @@ class DonutSourceSelectorTask(pipeBase.Task):
         magSorted = mag[groupIndices]
         fieldDistSorted = fieldDist[groupIndices]
 
-        # Remove area too close to edge with new bounding box that allows
-        # only area at least distance for unblended separation from edges.
-        trimmedBBox = bbox.erodedBy(unblendedSeparation)
+        # Keep candidates at least edgeMargin from the edges; by default that
+        # is unblendedSeparation, so their whole neighbor search is on-chip.
+        edgeMargin = unblendedSeparation if self.config.edgeMargin is None else self.config.edgeMargin
+        trimmedBBox = bbox.erodedBy(edgeMargin)
         minX = trimmedBBox.getMinX()
         minY = trimmedBBox.getMinY()
         maxX = trimmedBBox.getMaxX()
